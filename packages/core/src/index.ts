@@ -2,6 +2,9 @@
  * @readany/core — Shared platform-agnostic business logic
  */
 
+// Version
+export { REFACTOR_VERSION } from "./version";
+
 // Types
 export * from "./types";
 

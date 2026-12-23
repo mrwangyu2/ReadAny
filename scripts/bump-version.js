@@ -3,16 +3,19 @@
  * scripts/bump-version.js
  *
  * Usage:
- *   node scripts/bump-version.js 1.0.12      # Set version
- *   node scripts/bump-version.js --check      # Check consistency only
- *   node scripts/bump-version.js --prebuild   # Run pre-build checks
+ *   node scripts/bump-version.js 1.0.12              # Set app version
+ *   node scripts/bump-version.js --refactor 1.0.0    # Set refactor version
+ *   node scripts/bump-version.js --check             # Check consistency only
+ *   node scripts/bump-version.js --prebuild          # Run pre-build checks
  *
- * Syncs version across:
+ * Syncs app version across:
  *   - packages/app/package.json
  *   - packages/app/src-tauri/tauri.conf.json
  *   - packages/app/src-tauri/Cargo.toml
  *   - packages/app-expo/package.json
  *   - packages/app-expo/app.config.js (expo.version)
+ * Refactor version lives independently in:
+ *   - packages/core/src/version.ts (REFACTOR_VERSION)
  */
 const fs = require("fs");
 const path = require("path");
@@ -85,6 +88,26 @@ const VERSION_FILES = [
   },
 ];
 
+const REFACTOR_VERSION_FILE = {
+  path: "packages/core/src/version.ts",
+  read: (content) => {
+    const match = content.match(/^export const REFACTOR_VERSION = "([^"]+)";$/m);
+    if (!match) {
+      throw new Error("Could not find REFACTOR_VERSION in packages/core/src/version.ts");
+    }
+    return match[1];
+  },
+  write: (content, version) => {
+    if (!/^export const REFACTOR_VERSION = "[^"]+";$/m.test(content)) {
+      throw new Error("Could not find REFACTOR_VERSION in packages/core/src/version.ts");
+    }
+    return content.replace(
+      /^export const REFACTOR_VERSION = "[^"]+";$/m,
+      `export const REFACTOR_VERSION = "${version}";`
+    );
+  },
+};
+
 function readVersions() {
   return VERSION_FILES.map((f) => {
     const fullPath = path.join(ROOT, f.path);
@@ -96,18 +119,25 @@ function readVersions() {
 function checkConsistency() {
   const versions = readVersions();
   const unique = [...new Set(versions.map((v) => v.version))];
+  const refactorPath = path.join(ROOT, REFACTOR_VERSION_FILE.path);
+  const refactorVersion = REFACTOR_VERSION_FILE.read(fs.readFileSync(refactorPath, "utf8"));
 
   console.log("Version check:");
   for (const v of versions) {
     console.log(`  ${v.file}: ${v.version}`);
   }
+  console.log(`  ${REFACTOR_VERSION_FILE.path}: ${refactorVersion} (refactor)`);
 
   if (unique.length !== 1) {
     console.error("\nERROR: Version mismatch detected!");
     process.exit(1);
   }
+  if (!/^\d+\.\d+\.\d+$/.test(refactorVersion)) {
+    console.error(`\nERROR: Invalid refactor version: ${refactorVersion} (expected x.y.z)`);
+    process.exit(1);
+  }
 
-  console.log(`\nAll versions consistent: ${unique[0]}`);
+  console.log(`\nAll versions consistent: ${unique[0]} (refactor ${refactorVersion})`);
   return unique[0];
 }
 
@@ -126,6 +156,18 @@ function setVersion(newVersion) {
   }
 
   console.log(`\nVersion bumped to ${newVersion}`);
+}
+
+function setRefactorVersion(newVersion) {
+  if (!/^\d+\.\d+\.\d+$/.test(newVersion)) {
+    console.error(`Invalid refactor version format: ${newVersion} (expected x.y.z)`);
+    process.exit(1);
+  }
+  const fullPath = path.join(ROOT, REFACTOR_VERSION_FILE.path);
+  const content = fs.readFileSync(fullPath, "utf8");
+  const updated = REFACTOR_VERSION_FILE.write(content, newVersion);
+  fs.writeFileSync(fullPath, updated, "utf8");
+  console.log(`  Updated ${REFACTOR_VERSION_FILE.path} -> ${newVersion} (refactor)`);
 }
 
 function runPrebuildChecks() {
@@ -210,13 +252,22 @@ const arg = process.argv[2];
 
 if (!arg) {
   console.log("Usage:");
-  console.log("  node scripts/bump-version.js <version>   # Set version");
-  console.log("  node scripts/bump-version.js --check     # Check consistency");
-  console.log("  node scripts/bump-version.js --prebuild  # Run pre-build checks");
+  console.log("  node scripts/bump-version.js <version>              # Set app version");
+  console.log("  node scripts/bump-version.js --refactor <version>   # Set refactor version");
+  console.log("  node scripts/bump-version.js --check                # Check consistency");
+  console.log("  node scripts/bump-version.js --prebuild             # Run pre-build checks");
   process.exit(0);
 }
 
 if (arg === "--check") {
+  checkConsistency();
+} else if (arg === "--refactor") {
+  const nextRefactorVersion = process.argv[3];
+  if (!nextRefactorVersion) {
+    console.error("Missing refactor version. Usage: node scripts/bump-version.js --refactor <x.y.z>");
+    process.exit(1);
+  }
+  setRefactorVersion(nextRefactorVersion);
   checkConsistency();
 } else if (arg === "--prebuild") {
   runPrebuildChecks();

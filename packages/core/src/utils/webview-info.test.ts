@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatWebviewInfo, parseWebviewInfo } from "./webview-info";
+import { buildVersionInfo, formatWebviewInfo, parseWebviewInfo } from "./webview-info";
 
 /** Real-world UA samples per engine/platform (see the header docs). */
 const UAS = {
@@ -98,5 +98,20 @@ describe("formatWebviewInfo", () => {
 
   it("returns an empty string for an unknown engine", () => {
     expect(formatWebviewInfo({ engine: "", version: "" })).toBe("");
+  });
+});
+
+describe("buildVersionInfo", () => {
+  it("includes the app version, webview label, and optional refactor version", () => {
+    expect(buildVersionInfo("1.3.7", "WebView2 138.0.0.0")).toBe(
+      "ReadAny 1.3.7\nWebView2 138.0.0.0",
+    );
+    expect(buildVersionInfo("1.3.7", "WebView2 138.0.0.0", "1.0.0")).toBe(
+      "ReadAny 1.3.7\nRefactor 1.0.0\nWebView2 138.0.0.0",
+    );
+  });
+
+  it("omits missing pieces", () => {
+    expect(buildVersionInfo("1.3.7", "", "1.0.0")).toBe("ReadAny 1.3.7\nRefactor 1.0.0");
   });
 });

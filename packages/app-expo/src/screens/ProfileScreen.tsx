@@ -39,6 +39,7 @@ import {
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { refreshAndCountUnreadFeedback } from "@readany/core/feedback";
+import { REFACTOR_VERSION } from "@readany/core/version";
 import { readingStatsService } from "@readany/core/stats";
 import type { DailyStats, OverallStats } from "@readany/core/stats";
 import { eventBus } from "@readany/core/utils/event-bus";
@@ -640,6 +641,11 @@ export function ProfileScreen() {
         {/* Version */}
         <Text style={s.version} maxFontSizeMultiplier={1.4}>
           {t("profile.version", { version: Constants.expoConfig?.version ?? "1.0.0" })}
+          {" · "}
+          {t("profile.refactorVersion", {
+            version: REFACTOR_VERSION,
+            defaultValue: "Refactor v{{version}}",
+          })}
         </Text>
         <TouchableOpacity
           style={s.icpLink}

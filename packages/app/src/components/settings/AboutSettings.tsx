@@ -20,6 +20,7 @@ import {
 } from "@/lib/updater";
 import { getWebviewLabel } from "@/lib/webview-info";
 import { buildVersionInfo } from "@readany/core/utils/webview-info";
+import { REFACTOR_VERSION } from "@readany/core/version";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   AlertCircle,
@@ -125,7 +126,7 @@ export function AboutSettings() {
   // Both version lines at once — the pair is what a bug report needs (see the
   // justify engine-fallback work: features vary per WebView build).
   const handleCopyVersion = async () => {
-    const versionInfo = buildVersionInfo(appVersion, webviewLabel);
+    const versionInfo = buildVersionInfo(appVersion, webviewLabel, REFACTOR_VERSION);
     try {
       await navigator.clipboard.writeText(versionInfo);
       setCopied(true);
@@ -209,6 +210,10 @@ export function AboutSettings() {
               <RefreshCw className={`h-4 w-4 ${status === "checking" ? "animate-spin" : ""}`} />
             </button>
           </div>
+        </div>
+        <div className="mt-2 flex items-center justify-between">
+          <span className="text-sm text-muted-foreground">{t("settings.refactorVersion")}</span>
+          <span className="font-mono text-sm text-muted-foreground">v{REFACTOR_VERSION}</span>
         </div>
         <div className="mt-2 flex items-center justify-between">
           <span className="text-sm text-muted-foreground">{t("settings.webviewVersion")}</span>

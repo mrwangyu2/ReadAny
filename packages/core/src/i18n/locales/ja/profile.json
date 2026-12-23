@@ -15,6 +15,7 @@
     "readingActivity": "読書アクティビティ",
     "viewDetails": "詳細を見る",
     "version": "ReadAny Mobile v{{version}}",
+    "refactorVersion": "リファクター版 v{{version}}",
     "storage": "ストレージ",
     "clearCache": "キャッシュを削除",
     "clearingCache": "削除中...",
@@ -52,6 +53,7 @@
     "localDatabase": "ローカルデータベース",
     "feedback": "フィードバック",
     "supportCenter": "サポートセンター",
+    "refactorVersion": "リファクター版 v{{version}}",
     "madeBy": "Made with ❤️ by NicePkg"
   },
   "feedback": {

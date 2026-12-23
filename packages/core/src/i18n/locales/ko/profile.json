@@ -15,6 +15,7 @@
     "readingActivity": "독서 활동",
     "viewDetails": "상세 보기",
     "version": "ReadAny Mobile v{{version}}",
+    "refactorVersion": "리팩터 v{{version}}",
     "storage": "저장 공간",
     "clearCache": "캐시 삭제",
     "clearingCache": "삭제 중...",
@@ -52,6 +53,7 @@
     "localDatabase": "로컬 데이터베이스",
     "feedback": "피드백",
     "supportCenter": "지원 센터",
+    "refactorVersion": "리팩터 v{{version}}",
     "madeBy": "Made with ❤️ by NicePkg"
   },
   "feedback": {

@@ -3,6 +3,8 @@ import { useUpdateStore } from "@/stores/update-store";
 import { useWebviewLabel } from "@/stores/webview-info-store";
 import { getPlatformService } from "@readany/core/services";
 import { checkForUpdate } from "@readany/core/update";
+import { buildVersionInfo } from "@readany/core/utils/webview-info";
+import { REFACTOR_VERSION } from "@readany/core/version";
 import * as Clipboard from "expo-clipboard";
 import expoPkg from "expo/package.json";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -71,7 +73,7 @@ export default function AboutScreen() {
   useEffect(() => () => clearTimeout(copiedTimer.current), []);
 
   const handleCopyVersion = useCallback(async () => {
-    const versionInfo = [`ReadAny ${version}`, webviewLabel].filter(Boolean).join("\n");
+    const versionInfo = buildVersionInfo(version, webviewLabel, REFACTOR_VERSION);
     try {
       await Clipboard.setStringAsync(versionInfo);
       setCopied(true);
@@ -139,6 +141,12 @@ export default function AboutScreen() {
               style={styles.versionBlock}
             >
               <Text style={styles.version}>v{version}</Text>
+              <Text style={styles.version}>
+                {t("about.refactorVersion", {
+                  version: REFACTOR_VERSION,
+                  defaultValue: "Refactor v{{version}}",
+                })}
+              </Text>
               {webviewLabel || copied ? (
                 <Text
                   style={[

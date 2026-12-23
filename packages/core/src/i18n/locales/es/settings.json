@@ -13,6 +13,7 @@
     "other": "Más",
     "aboutDesc": "Lee cualquier cosa, comprende más",
     "version": "Versión",
+    "refactorVersion": "Versión de refactorización",
     "webviewVersion": "Versión de WebView",
     "copyVersionInfo": "Copiar información de la versión",
     "techStack": "Tecnologías",

@@ -22,6 +22,7 @@ import type {
   FeedbackType,
 } from "@readany/core/feedback";
 import { cn } from "@readany/core/utils";
+import { REFACTOR_VERSION } from "@readany/core/version";
 import { getVersion } from "@tauri-apps/api/app";
 import i18n from "i18next";
 import {
@@ -83,7 +84,7 @@ export function FeedbackSettings() {
   const [webview, setWebview] = useState("");
   useEffect(() => {
     getVersion()
-      .then(setAppVersion)
+      .then((version) => setAppVersion(`${version} · refactor ${REFACTOR_VERSION}`))
       .catch(() => setAppVersion("unknown"));
     getWebviewLabel()
       .then((label) => setWebview(label))

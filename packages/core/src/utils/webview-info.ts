@@ -91,10 +91,20 @@ export function formatWebviewInfo(info: WebviewInfo): string {
 }
 
 /**
- * The two-line version info pasted into bug reports — the pair (app version +
- * web engine build) is what the issue template needs. Shared by the desktop
- * About card and the mobile About screen so the format cannot drift.
+ * The version info pasted into bug reports — app version, optional refactor
+ * version, and web engine build. Shared by the desktop About card and the
+ * mobile About screen so the format cannot drift.
  */
-export function buildVersionInfo(appVersion: string, webviewLabel: string): string {
-  return [`ReadAny ${appVersion}`, webviewLabel].filter(Boolean).join("\n");
+export function buildVersionInfo(
+  appVersion: string,
+  webviewLabel: string,
+  refactorVersion?: string,
+): string {
+  return [
+    appVersion ? `ReadAny ${appVersion}` : "",
+    refactorVersion ? `Refactor ${refactorVersion}` : "",
+    webviewLabel,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }

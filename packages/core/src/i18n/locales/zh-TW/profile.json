@@ -15,6 +15,7 @@
     "readingActivity": "閱讀活動",
     "viewDetails": "查看詳情",
     "version": "ReadAny Mobile v{{version}}",
+    "refactorVersion": "重構版 v{{version}}",
     "storage": "儲存空間",
     "clearCache": "清除快取",
     "clearingCache": "清除中...",
@@ -52,6 +53,7 @@
     "localDatabase": "本機資料庫",
     "feedback": "問題回報",
     "supportCenter": "幫助中心",
+    "refactorVersion": "重構版 v{{version}}",
     "madeBy": "由 NicePkg 用 ❤️ 打造"
   },
   "feedback": {

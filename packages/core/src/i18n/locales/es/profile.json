@@ -15,6 +15,7 @@
     "readingActivity": "Actividad de lectura",
     "viewDetails": "Ver detalles",
     "version": "ReadAny Mobile v{{version}}",
+    "refactorVersion": "Versión refactor v{{version}}",
     "storage": "Almacenamiento",
     "clearCache": "Limpiar caché",
     "clearingCache": "Limpiando...",
@@ -52,6 +53,7 @@
     "localDatabase": "Base de datos local",
     "feedback": "Comentarios",
     "supportCenter": "Centro de soporte",
+    "refactorVersion": "Versión refactor v{{version}}",
     "madeBy": "Hecho con ❤️ por NicePkg"
   },
   "feedback": {

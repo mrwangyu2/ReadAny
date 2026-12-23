@@ -19,6 +19,7 @@ import {
   submitFeedback,
 } from "@readany/core/feedback";
 import type { DeviceInfo, FeedbackRecord, FeedbackType } from "@readany/core/feedback";
+import { REFACTOR_VERSION } from "@readany/core/version";
 import Constants from "expo-constants";
 import type { TFunction } from "i18next";
 import { Bug, Check, Lightbulb, MessageSquare } from "lucide-react-native";
@@ -146,7 +147,7 @@ function SubmitTab({ colors, t, locale }: FeedbackTabProps & { locale: string })
       collectDeviceInfo({
         platform: Platform.OS as DeviceInfo["platform"],
         osVersion: `${Platform.OS} ${Platform.Version}`,
-        appVersion: Constants.expoConfig?.version ?? "unknown",
+        appVersion: `${Constants.expoConfig?.version ?? "unknown"} · refactor ${REFACTOR_VERSION}`,
         webview: webviewLabel || undefined,
         locale,
       }),
