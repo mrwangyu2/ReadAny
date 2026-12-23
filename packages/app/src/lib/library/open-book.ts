@@ -8,7 +8,8 @@ import { setBookSyncStatus } from "@readany/core/db/database";
 import { getPlatformService } from "@readany/core/services";
 import { useSyncStore } from "@readany/core/stores/sync-store";
 import { useVectorModelStore } from "@readany/core/stores/vector-model-store";
-import { downloadBookFile } from "@readany/core/sync";
+import { createDownloadController, downloadBookFile } from "@readany/core/sync";
+import type { DownloadControl } from "@readany/core/sync";
 import { createSyncBackend } from "@readany/core/sync/sync-backend-factory";
 import type { Book } from "@readany/core/types";
 import type { TFunction } from "i18next";
@@ -57,6 +58,15 @@ function shouldConfirmReimportCandidate(
 }
 
 const pendingDownloads = new Set<string>();
+const activeDownloadControllers = new Map<string, DownloadControl>();
+
+export function pauseActiveDownload(bookId: string): void {
+  activeDownloadControllers.get(bookId)?.pause();
+}
+
+export function cancelActiveDownload(bookId: string): void {
+  activeDownloadControllers.get(bookId)?.cancel();
+}
 const BOOK_IMPORT_FILTERS = [
   {
     name: "Books",
@@ -111,12 +121,20 @@ export async function openDesktopBook({
     );
     await setBookSyncStatus(book.id, "downloading");
     const { setProgress, clearProgress } = useDownloadProgressStore.getState();
+    const controller = createDownloadController();
+    activeDownloadControllers.set(book.id, controller);
 
     try {
       const backend = createSyncBackend(syncStore.config, password);
-      const outcome = await downloadBookFile(backend, book.id, book.filePath, (progress) => {
-        setProgress(book.id, progress.downloaded, progress.total);
-      });
+      const outcome = await downloadBookFile(
+        backend,
+        book.id,
+        book.filePath,
+        (progress) => {
+          setProgress(book.id, progress);
+        },
+        { signal: controller.signal },
+      );
       await loadBooks();
 
       if (outcome === "not-found") {
@@ -126,6 +144,14 @@ export async function openDesktopBook({
             "远端没有这本书的文件，可能源设备还未上传成功。请回到那台设备重新打开/同步一次，或在此处重新导入。",
           ),
         );
+        return false;
+      }
+      if (outcome === "paused") {
+        toast.info(t("library.downloadPausedResume", "下载已暂停，已保留进度，可继续下载"));
+        return false;
+      }
+      if (outcome === "cancelled") {
+        toast.info(t("library.downloadCancelled", "已取消下载"));
         return false;
       }
       if (outcome === "error") {
@@ -155,6 +181,9 @@ export async function openDesktopBook({
       return false;
     } finally {
       pendingDownloads.delete(book.id);
+      if (activeDownloadControllers.get(book.id) === controller) {
+        activeDownloadControllers.delete(book.id);
+      }
       clearProgress(book.id);
     }
   }

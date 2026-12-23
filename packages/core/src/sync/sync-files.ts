@@ -10,7 +10,22 @@
  */
 
 import { getDB } from "../db/database";
+import type { DownloadInterruptSignal } from "../services/platform";
+import { cleanupExpiredDownloadParts, hashDownloadKey } from "./download-parts";
+import type { DownloadProgress, DownloadProgressStats } from "./download-progress";
 import { canonicalBookFilePath } from "./local-book-paths";
+import {
+  downloadRemoteFileResumable,
+  isDownloadCancelledError,
+  isDownloadPausedError,
+  isResumableDownloadsEnabled,
+} from "./resumable-download";
+import {
+  DEFAULT_UPLOAD_CHUNK_SIZE,
+  UploadResumableUnsupportedError,
+  isResumableUploadsEnabled,
+  uploadRemoteFileResumable,
+} from "./resumable-upload";
 import { getSyncAdapter } from "./sync-adapter";
 import { DEFAULT_SYNC_CONFIG, type ISyncBackend, type RemoteFile } from "./sync-backend";
 import {
@@ -102,6 +117,12 @@ async function makeTempTransferPath(finalPath: string): Promise<string> {
   );
 }
 
+const resumableUploadUnsupportedServers = new Set<string>();
+
+export function resetResumableUploadCapabilityCache(): void {
+  resumableUploadUnsupportedServers.clear();
+}
+
 async function uploadFileToRemote(
   backend: ISyncBackend,
   remotePath: string,
@@ -109,6 +130,30 @@ async function uploadFileToRemote(
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<number | null> {
   const adapter = getSyncAdapter();
+
+  if (backend.uploadFileRange && isResumableUploadsEnabled()) {
+    let serverKey: string = backend.type;
+    try {
+      serverKey = await backend.getDisplayName();
+    } catch {}
+    const shouldTryResumable = !resumableUploadUnsupportedServers.has(serverKey);
+    if (shouldTryResumable) {
+      const localSize = await adapter.getFileSize(localPath);
+      if (localSize !== null && localSize > DEFAULT_UPLOAD_CHUNK_SIZE) {
+        try {
+          await uploadRemoteFileResumable(backend, remotePath, localPath, { onProgress });
+          return null;
+        } catch (e) {
+          if (!(e instanceof UploadResumableUnsupportedError)) throw e;
+          resumableUploadUnsupportedServers.add(serverKey);
+          console.warn(
+            `[Sync] Resumable upload unsupported for ${remotePath} (${e.message}); falling back to full upload`,
+          );
+        }
+      }
+    }
+  }
+
   if (backend.putFile) {
     try {
       await backend.putFile(remotePath, localPath, onProgress);
@@ -137,13 +182,41 @@ async function uploadFileToRemote(
   return data.length;
 }
 
+interface DownloadRemoteFileOptions {
+  /** Stable key used for .part / sidecar metadata naming. */
+  partKey?: string;
+  /** Rich progress callback (resumable backends only). */
+  onDetailedProgress?: (stats: DownloadProgressStats) => void;
+  maxAttempts?: number;
+  retryBaseDelayMs?: number;
+  signal?: DownloadInterruptSignal;
+}
+
 async function downloadRemoteFileToPath(
   backend: ISyncBackend,
   remotePath: string,
   localPath: string,
   onProgress?: (loaded: number, total: number) => void,
+  options: DownloadRemoteFileOptions = {},
 ): Promise<number | null> {
   const adapter = getSyncAdapter();
+
+  if (backend.downloadToPathResumable && isResumableDownloadsEnabled()) {
+    const partKey = options.partKey ?? `sync-${hashDownloadKey(localPath)}`;
+    const detailed = options.onDetailedProgress;
+    return await downloadRemoteFileResumable(backend, remotePath, localPath, partKey, {
+      onProgress: (stats) => {
+        if (detailed) {
+          detailed(stats);
+        } else {
+          onProgress?.(stats.downloaded, stats.total);
+        }
+      },
+      maxAttempts: options.maxAttempts,
+      retryBaseDelayMs: options.retryBaseDelayMs,
+      signal: options.signal,
+    });
+  }
 
   if (backend.getFileToPath) {
     const tempPath = await makeTempTransferPath(localPath);
@@ -1372,7 +1445,13 @@ async function cleanupLocalOrphans(
  * - `"error"`     — transient failure (network, permission, disk). Retrying
  *                   later may succeed.
  */
-export type DownloadBookOutcome = "ok" | "not-found" | "error";
+export type DownloadBookOutcome = "ok" | "not-found" | "error" | "paused" | "cancelled";
+
+export interface DownloadBookOptions {
+  signal?: DownloadInterruptSignal;
+}
+
+const activeBookDownloads = new Set<string>();
 
 /**
  * Download a single book file on-demand.
@@ -1383,10 +1462,18 @@ export async function downloadBookFile(
   backend: ISyncBackend,
   bookId: string,
   filePath: string,
-  onProgress?: (progress: { downloaded: number; total: number }) => void,
+  onProgress?: (progress: DownloadProgress) => void,
+  options?: DownloadBookOptions,
 ): Promise<DownloadBookOutcome> {
   const adapter = getSyncAdapter();
   const { setBookSyncStatus, updateBook } = await import("../db/database");
+
+  if (activeBookDownloads.has(bookId)) {
+    console.warn(`[Sync] Download already in progress for ${bookId}; ignoring duplicate request`);
+    return "error";
+  }
+  activeBookDownloads.add(bookId);
+  triggerStaleDownloadPartCleanup();
 
   try {
     const localRelativePath = canonicalBookFilePath(bookId, filePath);
@@ -1402,8 +1489,12 @@ export async function downloadBookFile(
 
     const newPath = book ? buildBookRemoteFile(book, ext) : "";
     const legacyPath = `${REMOTE_FILES}/${bookId}.${ext}`;
+    const usesResumable =
+      typeof backend.downloadToPathResumable === "function" && isResumableDownloadsEnabled();
 
-    onProgress?.({ downloaded: 0, total: 100 });
+    if (!usesResumable) {
+      onProgress?.({ downloaded: 0, total: 100 });
+    }
 
     // Track whether *every* failure we saw was a 404. If so, the remote
     // genuinely doesn't have the file. If at least one attempt failed with
@@ -1419,36 +1510,76 @@ export async function downloadBookFile(
     const reportDownloadProgress = (loaded: number, total: number) => {
       if (total > 0) onProgress?.({ downloaded: loaded, total });
     };
+    const reportDetailedProgress = (stats: DownloadProgressStats) => {
+      onProgress?.({
+        downloaded: stats.downloaded,
+        total: stats.total,
+        bytesPerSecond: stats.bytesPerSecond,
+        ...(stats.etaSeconds !== undefined ? { etaSeconds: stats.etaSeconds } : {}),
+        phase: stats.phase,
+      });
+    };
+    const downloadOptions: DownloadRemoteFileOptions = {
+      partKey: bookId,
+      onDetailedProgress: usesResumable ? reportDetailedProgress : undefined,
+      signal: options?.signal,
+    };
     let downloaded = false;
+    let paused = false;
+    let cancelled = false;
     if (newPath) {
       try {
-        await downloadRemoteFileToPath(backend, newPath, localPath, reportDownloadProgress);
+        await downloadRemoteFileToPath(
+          backend,
+          newPath,
+          localPath,
+          reportDownloadProgress,
+          downloadOptions,
+        );
         downloaded = true;
         console.log(`[Sync] Downloaded ${newPath} (new layout)`);
       } catch (e) {
-        noteFailure(e);
-        const msg = (e as { message?: string })?.message ?? "";
-        if (!/404|not found/i.test(msg)) {
-          console.warn(`[Sync] New-layout fetch failed (${msg}); trying legacy path`);
+        if (isDownloadCancelledError(e)) {
+          cancelled = true;
+        } else if (isDownloadPausedError(e)) {
+          paused = true;
+        } else {
+          noteFailure(e);
+          const msg = (e as { message?: string })?.message ?? "";
+          if (!/404|not found/i.test(msg)) {
+            console.warn(`[Sync] New-layout fetch failed (${msg}); trying legacy path`);
+          }
         }
       }
     }
-    if (!downloaded) {
+    if (!downloaded && !paused && !cancelled) {
       try {
-        await downloadRemoteFileToPath(backend, legacyPath, localPath, reportDownloadProgress);
+        await downloadRemoteFileToPath(
+          backend,
+          legacyPath,
+          localPath,
+          reportDownloadProgress,
+          downloadOptions,
+        );
         downloaded = true;
         console.log(`[Sync] Downloaded ${legacyPath} (legacy layout)`);
       } catch (e) {
-        noteFailure(e);
-        const msg = (e as { message?: string })?.message ?? "";
-        if (!/404|not found/i.test(msg)) {
-          console.warn(`[Sync] Legacy fetch failed (${msg}); trying title-based fallback`);
+        if (isDownloadCancelledError(e)) {
+          cancelled = true;
+        } else if (isDownloadPausedError(e)) {
+          paused = true;
+        } else {
+          noteFailure(e);
+          const msg = (e as { message?: string })?.message ?? "";
+          if (!/404|not found/i.test(msg)) {
+            console.warn(`[Sync] Legacy fetch failed (${msg}); trying title-based fallback`);
+          }
         }
       }
     }
     // Title-based fallback: same book imported separately on each device gets different UUIDs.
     // The DB sync brings both rows over, but the file is only on one id. Match by sanitized title.
-    if (!downloaded && book?.title) {
+    if (!downloaded && !paused && !cancelled && book?.title) {
       try {
         const sanitizedTitle = sanitizeBookTitleForFs(book.title);
         const entries = await backend.listDir(REMOTE_BOOKS_ROOT);
@@ -1459,14 +1590,29 @@ export async function downloadBookFile(
             parseBookFolderName(e.name) !== null,
         );
         for (const folder of candidates) {
+          if (paused || cancelled) break;
           const folderPath = `${REMOTE_BOOKS_ROOT}/${folder.name}`;
           const guess = `${folderPath}/${sanitizedTitle}.${ext}`;
           try {
-            await downloadRemoteFileToPath(backend, guess, localPath, reportDownloadProgress);
+            await downloadRemoteFileToPath(
+              backend,
+              guess,
+              localPath,
+              reportDownloadProgress,
+              downloadOptions,
+            );
             downloaded = true;
             console.log(`[Sync] Downloaded via title match: ${guess}`);
             break;
-          } catch {
+          } catch (e) {
+            if (isDownloadCancelledError(e)) {
+              cancelled = true;
+              break;
+            }
+            if (isDownloadPausedError(e)) {
+              paused = true;
+              break;
+            }
             // Try scanning inside the folder for any file with matching extension
             try {
               const inside = await backend.listDir(folderPath);
@@ -1475,12 +1621,27 @@ export async function downloadBookFile(
               );
               if (hit) {
                 const hitPath = `${folderPath}/${hit.name}`;
-                await downloadRemoteFileToPath(backend, hitPath, localPath, reportDownloadProgress);
+                await downloadRemoteFileToPath(
+                  backend,
+                  hitPath,
+                  localPath,
+                  reportDownloadProgress,
+                  downloadOptions,
+                );
                 downloaded = true;
                 console.log(`[Sync] Downloaded via folder scan: ${hitPath}`);
                 break;
               }
-            } catch {}
+            } catch (scanError) {
+              if (isDownloadCancelledError(scanError)) {
+                cancelled = true;
+                break;
+              }
+              if (isDownloadPausedError(scanError)) {
+                paused = true;
+                break;
+              }
+            }
           }
         }
       } catch (e) {
@@ -1489,6 +1650,16 @@ export async function downloadBookFile(
       }
     }
     if (!downloaded) {
+      if (cancelled) {
+        console.log(`[Sync] Download cancelled for book ${bookId}; partial file removed`);
+        await setBookSyncStatus(bookId, "remote");
+        return "cancelled";
+      }
+      if (paused) {
+        console.log(`[Sync] Download paused for book ${bookId}; partial file kept for resume`);
+        await setBookSyncStatus(bookId, "remote");
+        return "paused";
+      }
       console.log(
         `[Sync] Book file not found on remote (new=${newPath}, legacy=${legacyPath}, title=${book?.title ?? "?"})`,
       );
@@ -1503,7 +1674,9 @@ export async function downloadBookFile(
       return "error";
     }
 
-    onProgress?.({ downloaded: 100, total: 100 });
+    if (!usesResumable) {
+      onProgress?.({ downloaded: 100, total: 100 });
+    }
     await updateBook(bookId, { filePath: localRelativePath, syncStatus: "local" });
     console.log(`[Sync] ✓ Book ${bookId} downloaded and marked as local`);
     return "ok";
@@ -1511,5 +1684,28 @@ export async function downloadBookFile(
     console.error(`[Sync] Failed to download book ${bookId}:`, e);
     await setBookSyncStatus(bookId, "remote");
     return "error";
+  } finally {
+    activeBookDownloads.delete(bookId);
   }
 }
+
+let stalePartCleanupChecked = false;
+
+/** Best-effort background cleanup of expired .part files, once per app session. */
+export function triggerStaleDownloadPartCleanup(now = Date.now()): void {
+  if (stalePartCleanupChecked) return;
+  let adapter: ReturnType<typeof getSyncAdapter>;
+  try {
+    adapter = getSyncAdapter();
+  } catch {
+    // Adapter not initialized yet; retry on a later call.
+    return;
+  }
+  stalePartCleanupChecked = true;
+  cleanupExpiredDownloadParts(adapter, undefined, now).catch((error) => {
+    console.warn("[Sync] Failed to clean expired download parts:", error);
+  });
+}
+
+// Kick off cleanup when the sync module is loaded (no-op failures are swallowed).
+triggerStaleDownloadPartCleanup();

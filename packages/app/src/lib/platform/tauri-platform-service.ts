@@ -7,13 +7,17 @@
  * All Tauri imports are dynamic so the module graph stays clean in SSR/test contexts.
  */
 import type {
-  FileTransferOptions,
   FetchOptions,
   FilePickerOptions,
+  FileTransferOptions,
   IDatabase,
   IPlatformService,
   IWebSocket,
+  ResumableDownloadOptions,
+  ResumableDownloadResult,
   UpdateInfo,
+  UploadFileRangeOptions,
+  UploadFileRangeResult,
   WebSocketOptions,
 } from "@readany/core/services";
 
@@ -196,10 +200,10 @@ export class TauriPlatformService implements IPlatformService {
       ...fetchOptions
     } = options ?? {};
     const tauriOptions = allowInsecure
-      ? {
+      ? ({
           ...fetchOptions,
           danger: { acceptInvalidCerts: true, acceptInvalidHostnames: true },
-        } as any
+        } as any)
       : fetchOptions;
     try {
       return await tauriFetch(url, tauriOptions);
@@ -229,11 +233,7 @@ export class TauriPlatformService implements IPlatformService {
    * multi-megabyte payloads never cross the webview main thread
    * (plugin-http serializes bodies as JS number arrays, which froze sync).
    */
-  async uploadFile(
-    url: string,
-    filePath: string,
-    options?: FileTransferOptions,
-  ): Promise<void> {
+  async uploadFile(url: string, filePath: string, options?: FileTransferOptions): Promise<void> {
     const { invoke } = await import("@tauri-apps/api/core");
     try {
       await invoke("webdav_upload_file", {
@@ -249,12 +249,33 @@ export class TauriPlatformService implements IPlatformService {
     }
   }
 
-  /** Native streaming download to a local path, with progress via channel. */
-  async downloadFile(
+  async uploadFileRange(
     url: string,
     filePath: string,
-    options?: FileTransferOptions,
-  ): Promise<void> {
+    options?: UploadFileRangeOptions,
+  ): Promise<UploadFileRangeResult> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const offset = Math.max(0, Math.floor(options?.offset ?? 0));
+    const length = Math.max(0, Math.floor(options?.length ?? 0));
+    const totalBytes = Math.max(offset + length, Math.floor(options?.totalBytes ?? 0));
+    try {
+      const result = await invoke<{ status: number }>("webdav_upload_file_range", {
+        url,
+        filePath,
+        headers: options?.headers ?? {},
+        allowInsecure: options?.allowInsecure ?? false,
+        offset,
+        length,
+        totalBytes,
+      });
+      return { status: result?.status ?? 0 };
+    } catch (error) {
+      throw new Error(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** Native streaming download to a local path, with progress via channel. */
+  async downloadFile(url: string, filePath: string, options?: FileTransferOptions): Promise<void> {
     const { invoke, Channel } = await import("@tauri-apps/api/core");
     const onProgress = options?.onProgress;
     const channel = new Channel<{ loaded: number; total: number }>();
@@ -267,10 +288,66 @@ export class TauriPlatformService implements IPlatformService {
         filePath,
         headers: options?.headers ?? {},
         allowInsecure: options?.allowInsecure ?? false,
+        resumeFrom: null,
+        downloadId: null,
         onProgress: channel,
       });
     } catch (error) {
       throw new Error(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async downloadResumable(
+    url: string,
+    filePath: string,
+    options?: ResumableDownloadOptions,
+  ): Promise<ResumableDownloadResult> {
+    const { invoke, Channel } = await import("@tauri-apps/api/core");
+    const onProgress = options?.onProgress;
+    const channel = new Channel<{ loaded: number; total: number }>();
+    if (onProgress) {
+      channel.onmessage = (payload) => onProgress(payload.loaded, payload.total);
+    }
+    const resumeFrom =
+      options?.resumeFrom !== undefined && Number.isFinite(options.resumeFrom)
+        ? Math.max(0, Math.floor(options.resumeFrom))
+        : 0;
+    const downloadId = `download-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const unsubscribeInterrupt = options?.signal?.subscribe((reason) => {
+      void invoke("webdav_interrupt_download", {
+        downloadId,
+        action: reason,
+      }).catch((error) => {
+        console.warn("[TauriPlatform] Failed to interrupt download:", error);
+      });
+    });
+    try {
+      const result = await invoke<{
+        status: number;
+        totalBytes?: number;
+        bytesWritten?: number;
+        restartedFromZero?: boolean;
+      }>("webdav_download_file", {
+        url,
+        filePath,
+        headers: options?.headers ?? {},
+        allowInsecure: options?.allowInsecure ?? false,
+        resumeFrom: resumeFrom > 0 ? resumeFrom : null,
+        downloadId,
+        onProgress: channel,
+      });
+      return {
+        status: result?.status ?? 0,
+        ...(result?.totalBytes && result.totalBytes > 0 ? { totalBytes: result.totalBytes } : {}),
+        ...(result?.bytesWritten !== undefined ? { bytesWritten: result.bytesWritten } : {}),
+        restartedFromZero: Boolean(result?.restartedFromZero),
+      };
+    } catch (error) {
+      throw new Error(error instanceof Error ? error.message : String(error));
+    } finally {
+      try {
+        unsubscribeInterrupt?.();
+      } catch {}
     }
   }
 

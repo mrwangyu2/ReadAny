@@ -42,6 +42,9 @@ export interface ISyncAdapter {
   /** Copy file from source to destination */
   copyFile(src: string, dest: string): Promise<void>;
 
+  /** Atomically move/replace a file when supported (fallback: copy + delete). */
+  moveFile?(src: string, dest: string): Promise<void>;
+
   /** Delete a file */
   deleteFile(filePath: string): Promise<void>;
 

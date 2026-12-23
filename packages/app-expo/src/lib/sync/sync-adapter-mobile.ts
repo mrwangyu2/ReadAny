@@ -7,6 +7,7 @@ import type { ISyncAdapter } from "@readany/core/sync";
 import Constants from "expo-constants";
 import * as Crypto from "expo-crypto";
 import { Directory, File, Paths } from "expo-file-system";
+import * as LegacyFS from "expo-file-system/legacy";
 import { Platform } from "react-native";
 
 const MAX_MOBILE_BUFFERED_TRANSFER_BYTES = 16 * 1024 * 1024;
@@ -121,6 +122,14 @@ export class MobileSyncAdapter implements ISyncAdapter {
       destFile.delete();
     }
     srcFile.copy(destFile);
+  }
+
+  async moveFile(src: string, dest: string): Promise<void> {
+    const destFile = new File(dest);
+    if (destFile.exists) {
+      destFile.delete();
+    }
+    await LegacyFS.moveAsync({ from: src, to: dest });
   }
 
   async deleteFile(filePath: string): Promise<void> {

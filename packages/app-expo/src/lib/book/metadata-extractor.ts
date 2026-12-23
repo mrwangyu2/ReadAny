@@ -9,6 +9,8 @@
  * Optimized: only decompresses the 2-3 ZIP entries needed for metadata
  * (container.xml, OPF, cover image) instead of the entire EPUB.
  */
+import { toByteArray } from "base64-js";
+import * as LegacyFileSystem from "expo-file-system/legacy";
 import pako from "pako";
 
 export interface ExtractedMeta {
@@ -519,8 +521,6 @@ export async function createRangeReadableFile(
   fileUri: string,
   fileSize?: number,
 ): Promise<BlobLikeFile> {
-  const LegacyFileSystem = await import("expo-file-system/legacy");
-  const { toByteArray } = await import("base64-js");
   const info =
     typeof fileSize === "number" && fileSize >= 0
       ? null

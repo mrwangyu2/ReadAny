@@ -1,5 +1,5 @@
-import { closeDB, initDatabase, resetDBCache, resetLocalDBCache } from "@readany/core/db";
 import { getDesktopDatabasePath, getDesktopLibraryRoot } from "@/lib/storage/desktop-library-root";
+import { closeDB, initDatabase, resetDBCache, resetLocalDBCache } from "@readany/core/db";
 /**
  * Desktop (Tauri) sync adapter — implements ISyncAdapter
  * using Tauri invoke commands and @tauri-apps/plugin-fs.
@@ -15,6 +15,7 @@ import {
   readDir,
   readFile,
   remove,
+  rename,
   stat,
   writeFile,
 } from "@tauri-apps/plugin-fs";
@@ -101,6 +102,37 @@ export class DesktopSyncAdapter implements ISyncAdapter {
     const resolvedSrc = await this.resolveToAbsolute(src);
     const resolvedDest = await this.resolveToAbsolute(dest);
     await copyFile(resolvedSrc, resolvedDest);
+  }
+
+  async moveFile(src: string, dest: string): Promise<void> {
+    const resolvedSrc = await this.resolveToAbsolute(src);
+    const resolvedDest = await this.resolveToAbsolute(dest);
+    try {
+      await rename(resolvedSrc, resolvedDest);
+      return;
+    } catch (firstError) {
+      // Windows rename() can fail when the destination already exists or is
+      // locked. Move the old destination aside, move the new file in, then
+      // remove the backup; restore the backup if anything fails.
+      const destExists = await exists(resolvedDest).catch(() => false);
+      if (!destExists) throw firstError;
+
+      const backup = `${resolvedDest}.bak-${Date.now()}`;
+      await rename(resolvedDest, backup);
+      try {
+        await rename(resolvedSrc, resolvedDest);
+      } catch (error) {
+        try {
+          if ((await exists(backup)) && !(await exists(resolvedDest))) {
+            await rename(backup, resolvedDest);
+          }
+        } catch {}
+        throw error;
+      }
+      try {
+        await remove(backup);
+      } catch {}
+    }
   }
 
   async deleteFile(filePath: string): Promise<void> {

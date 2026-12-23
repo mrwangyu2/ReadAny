@@ -9,7 +9,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useResolvedSrc, useSyncVersion } from "@/hooks/use-resolved-src";
-import { openDesktopBook } from "@/lib/library/open-book";
+import {
+  cancelActiveDownload,
+  openDesktopBook,
+  pauseActiveDownload,
+} from "@/lib/library/open-book";
 /**
  * BookCard — Readest-inspired book card with realistic cover rendering
  */
@@ -20,7 +24,7 @@ import { useLibraryStore } from "@/stores/library-store";
 import { useReaderStore } from "@/stores/reader-store";
 import { useVectorModelStore } from "@/stores/vector-model-store";
 import type { Book, VectorizeProgress } from "@readany/core/types";
-import { getBookProgressPercent } from "@readany/core/utils";
+import { formatBytes, formatEta, formatSpeed, getBookProgressPercent } from "@readany/core/utils";
 import {
   Check,
   ChevronRight,
@@ -87,6 +91,32 @@ export const BookCard = memo(function BookCard({
   const syncVersion = useSyncVersion();
   const coverImageKey = coverSrc ? `${coverSrc}-${syncVersion}` : "";
   const downloadProgress = useDownloadProgressStore((s) => s.progress[book.id]);
+  const dlTotal = downloadProgress && downloadProgress.total > 0 ? downloadProgress.total : 0;
+  const dlPct =
+    downloadProgress && dlTotal > 0
+      ? Math.max(0, Math.min(100, Math.round((downloadProgress.downloaded / dlTotal) * 100)))
+      : null;
+  const dlBytesText = downloadProgress
+    ? dlTotal > 0
+      ? `${formatBytes(downloadProgress.downloaded)} / ${formatBytes(dlTotal)}`
+      : formatBytes(downloadProgress.downloaded)
+    : "";
+  const dlSpeedText =
+    downloadProgress && downloadProgress.phase !== "paused"
+      ? formatSpeed(downloadProgress.bytesPerSecond ?? 0)
+      : "";
+  const dlEtaText = downloadProgress?.etaSeconds
+    ? t("home.downloadEta", {
+        defaultValue: "剩余约 {{eta}}",
+        eta: formatEta(downloadProgress.etaSeconds),
+      })
+    : "";
+  const dlTitle =
+    downloadProgress?.phase === "paused"
+      ? t("home.downloadPaused", "已暂停")
+      : downloadProgress?.phase === "resuming"
+        ? t("home.downloadResuming", "续传中")
+        : t("home.downloading", "下载中");
 
   useEffect(() => {
     setImageError(false);
@@ -312,16 +342,54 @@ export const BookCard = memo(function BookCard({
 
         {/* Downloading status overlay */}
         {book.syncStatus === "downloading" && !vectorizing && (
-          <div className="absolute inset-0 z-15 flex flex-col items-center justify-center rounded bg-black/50">
-            <Loader2 className="h-6 w-6 animate-spin text-white" />
-            <span className="mt-1.5 text-sm font-medium text-white">
-              {t("home.downloading", "下载中")}
+          <div className="absolute inset-0 z-15 flex flex-col items-center justify-center gap-0.5 rounded bg-black/60 px-1.5 text-center">
+            <Loader2 className="h-5 w-5 animate-spin text-white" />
+            <span className="text-[11px] font-medium leading-tight text-white">
+              {dlTitle}
+              {dlPct !== null ? ` ${dlPct}%` : ""}
             </span>
-            {downloadProgress && downloadProgress.total > 0 && (
-              <span className="mt-0.5 text-xs text-white/80 tabular-nums">
-                {Math.round((downloadProgress.downloaded / downloadProgress.total) * 100)}%
+            {dlPct !== null && (
+              <div className="h-1 w-4/5 overflow-hidden rounded-full bg-white/25">
+                <div className="h-full rounded-full bg-white" style={{ width: `${dlPct}%` }} />
+              </div>
+            )}
+            {downloadProgress && (
+              <span className="max-w-full truncate text-[9px] leading-tight text-white/90 tabular-nums">
+                {dlBytesText}
               </span>
             )}
+            {downloadProgress && downloadProgress.phase !== "paused" && (
+              <span className="text-[9px] leading-tight text-white/85 tabular-nums">
+                {dlSpeedText}
+              </span>
+            )}
+            {dlEtaText && (
+              <span className="max-w-full truncate text-[8px] leading-tight text-white/75 tabular-nums">
+                {dlEtaText}
+              </span>
+            )}
+            <div className="mt-1 flex items-center gap-1">
+              <button
+                type="button"
+                className="rounded bg-white/20 px-1.5 py-0.5 text-[8px] font-medium leading-tight text-white hover:bg-white/30"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  pauseActiveDownload(book.id);
+                }}
+              >
+                {t("home.downloadPause", "暂停")}
+              </button>
+              <button
+                type="button"
+                className="rounded bg-white/20 px-1.5 py-0.5 text-[8px] font-medium leading-tight text-white hover:bg-white/30"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  cancelActiveDownload(book.id);
+                }}
+              >
+                {t("home.downloadCancel", "取消")}
+              </button>
+            </div>
           </div>
         )}
 

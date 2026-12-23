@@ -2,6 +2,13 @@
  * Unified sync backend interface — abstracts WebDAV, S3, and LAN sync.
  * All backends must implement this interface for consistent sync behavior.
  */
+import type {
+  RemoteFileMetadata,
+  ResumableDownloadOptions,
+  ResumableDownloadResult,
+  UploadFileRangeOptions,
+  UploadFileRangeResult,
+} from "../services/platform";
 
 /** Sync backend type identifier */
 export type SyncBackendType = "webdav" | "s3" | "lan";
@@ -54,6 +61,30 @@ export interface ISyncBackend {
     onProgress?: (loaded: number, total: number) => void,
   ): Promise<void>;
 
+  /**
+   * Resumable download directly into a local part file.
+   * Implementations must return the HTTP status so the caller can handle
+   * 206 (resumed), 200 (server ignored Range), 416, and errors safely.
+   */
+  downloadToPathResumable?(
+    path: string,
+    localPartPath: string,
+    options?: ResumableDownloadOptions,
+  ): Promise<ResumableDownloadResult>;
+
+  /** Fetch remote metadata for resume validation (size / etag / lastModified). */
+  statFile?(path: string): Promise<RemoteFileMetadata | null>;
+
+  /** Upload a byte range of a local file (partial PUT) for resumable uploads. */
+  uploadFileRange?(
+    path: string,
+    localFilePath: string,
+    options?: UploadFileRangeOptions,
+  ): Promise<UploadFileRangeResult>;
+
+  /** Check whether the backend/server supports HTTP Range requests. */
+  probeRangeSupport?(path: string): Promise<boolean>;
+
   /** Get JSON data from a path, returns null if not found */
   getJSON<T>(path: string): Promise<T | null>;
 
@@ -75,7 +106,7 @@ export interface ISyncBackend {
    * Should be atomic where the backend supports it; otherwise copy + delete.
    * Throws if the source does not exist or if the destination already exists.
    */
-  move(fromPath: string, toPath: string): Promise<void>;
+  move(fromPath: string, toPath: string, options?: { overwrite?: boolean }): Promise<void>;
 
   /** Get a display name for the backend (for UI) */
   getDisplayName(): Promise<string>;

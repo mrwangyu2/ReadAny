@@ -5,8 +5,9 @@ import { getPlatformService } from "@readany/core/services";
  * BookCard — Touch-optimized book card matching Tauri mobile MobileBookCard exactly.
  * Cover (28:41), progress bar, vectorization overlay, tag badges, long-press action sheet.
  */
+import type { DownloadProgress } from "@readany/core/sync";
 import type { Book } from "@readany/core/types";
-import { getBookProgressPercent } from "@readany/core/utils";
+import { formatBytes, formatEta, formatSpeed, getBookProgressPercent } from "@readany/core/utils";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -57,7 +58,9 @@ interface BookCardProps {
   isVectorizing?: boolean;
   isQueued?: boolean;
   vectorProgress?: { status: string; processedChunks: number; totalChunks: number } | null;
-  downloadProgress?: { downloaded: number; total: number } | null;
+  downloadProgress?: DownloadProgress | null;
+  onPauseDownload?: () => void;
+  onCancelDownload?: () => void;
   cardWidth?: number;
   isSelectionMode?: boolean;
   isSelected?: boolean;
@@ -76,6 +79,8 @@ export const BookCard = memo(function BookCard({
   isQueued,
   vectorProgress,
   downloadProgress,
+  onPauseDownload,
+  onCancelDownload,
   cardWidth = 96,
   isSelectionMode = false,
   isSelected = false,
@@ -124,6 +129,33 @@ export const BookCard = memo(function BookCard({
       ? Math.round((vectorProgress.processedChunks / vectorProgress.totalChunks) * 100)
       : 0
     : 0;
+
+  const dlTotal = downloadProgress && downloadProgress.total > 0 ? downloadProgress.total : 0;
+  const dlPct =
+    downloadProgress && dlTotal > 0
+      ? Math.max(0, Math.min(100, Math.round((downloadProgress.downloaded / dlTotal) * 100)))
+      : null;
+  const dlBytesText = downloadProgress
+    ? dlTotal > 0
+      ? `${formatBytes(downloadProgress.downloaded)} / ${formatBytes(dlTotal)}`
+      : formatBytes(downloadProgress.downloaded)
+    : "";
+  const dlSpeedText =
+    downloadProgress && downloadProgress.phase !== "paused"
+      ? formatSpeed(downloadProgress.bytesPerSecond ?? 0)
+      : "";
+  const dlEtaText = downloadProgress?.etaSeconds
+    ? t("home.downloadEta", {
+        defaultValue: "剩余约 {{eta}}",
+        eta: formatEta(downloadProgress.etaSeconds),
+      })
+    : "";
+  const dlTitle =
+    downloadProgress?.phase === "paused"
+      ? t("home.downloadPaused", "已暂停")
+      : downloadProgress?.phase === "resuming"
+        ? t("home.downloadResuming", "续传中")
+        : t("home.downloading", "下载中");
 
   const measureAnchor = useCallback(async () => {
     const measureNode = (node: View | null, fallbackToBottomRight = false) =>
@@ -325,11 +357,55 @@ export const BookCard = memo(function BookCard({
           {book.syncStatus === "downloading" && (
             <View style={s.downloadingOverlay}>
               <AnimatedLoader />
-              <Text style={s.downloadingOverlayText}>{t("home.downloading", "下载中")}</Text>
-              {downloadProgress && downloadProgress.total > 0 && (
-                <Text style={s.downloadingOverlayPct}>
-                  {Math.round((downloadProgress.downloaded / downloadProgress.total) * 100)}%
+              <Text style={s.downloadingOverlayText} numberOfLines={1}>
+                {dlTitle}
+                {dlPct !== null ? ` ${dlPct}%` : ""}
+              </Text>
+              {dlPct !== null && (
+                <View style={s.downloadProgressTrack}>
+                  <View style={[s.downloadProgressFill, { width: `${dlPct}%` }]} />
+                </View>
+              )}
+              {downloadProgress && (
+                <Text style={s.downloadingOverlayMeta} numberOfLines={1}>
+                  {dlBytesText}
                 </Text>
+              )}
+              {downloadProgress && downloadProgress.phase !== "paused" && (
+                <Text style={s.downloadingOverlayMeta} numberOfLines={1}>
+                  {dlSpeedText}
+                </Text>
+              )}
+              {dlEtaText.length > 0 && (
+                <Text style={s.downloadingOverlayMeta} numberOfLines={1}>
+                  {dlEtaText}
+                </Text>
+              )}
+              {(onPauseDownload || onCancelDownload) && (
+                <View style={s.downloadControls}>
+                  {onPauseDownload && (
+                    <TouchableOpacity
+                      style={s.downloadControlBtn}
+                      onPress={(event) => {
+                        event.stopPropagation?.();
+                        onPauseDownload();
+                      }}
+                    >
+                      <Text style={s.downloadControlText}>{t("home.downloadPause", "暂停")}</Text>
+                    </TouchableOpacity>
+                  )}
+                  {onCancelDownload && (
+                    <TouchableOpacity
+                      style={s.downloadControlBtn}
+                      onPress={(event) => {
+                        event.stopPropagation?.();
+                        onCancelDownload();
+                      }}
+                    >
+                      <Text style={s.downloadControlText}>{t("home.downloadCancel", "取消")}</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
               )}
             </View>
           )}

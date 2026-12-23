@@ -1,4 +1,10 @@
-import { sanitizeWebDavUrl, WebDavClient } from "../sync/webdav-client";
+import type { DownloadInterruptSignal } from "../services/platform";
+import type { DownloadProgressStats } from "../sync/download-progress";
+import {
+  type ResumableDownloadBackend,
+  downloadRemoteFileResumable,
+} from "../sync/resumable-download";
+import { WebDavClient, sanitizeWebDavUrl } from "../sync/webdav-client";
 import {
   type WebDavImportEntry,
   type WebDavImportListing,
@@ -94,13 +100,16 @@ export function toWebDavImportRelativePath(source: WebDavImportSource, href: str
   return normalizeWebDavImportPath(normalizedPathname);
 }
 
-function toImportEntry(source: WebDavImportSource, resource: {
-  name: string;
-  path: string;
-  size: number;
-  lastModified: number;
-  isDirectory: boolean;
-}): WebDavImportEntry {
+function toImportEntry(
+  source: WebDavImportSource,
+  resource: {
+    name: string;
+    path: string;
+    size: number;
+    lastModified: number;
+    isDirectory: boolean;
+  },
+): WebDavImportEntry {
   return {
     name: resource.name,
     relativePath: toWebDavImportRelativePath(source, resource.path),
@@ -197,5 +206,46 @@ export class WebDavImportService {
 
   async downloadFile(relativePath: string): Promise<Uint8Array> {
     return this.client.get(resolveWebDavImportServerPath(this.source, relativePath));
+  }
+
+  /**
+   * Download an import candidate directly to a local file using the platform's
+   * native streaming transfer (avoids buffering large books in JS memory).
+   */
+  async downloadFileToPath(
+    relativePath: string,
+    localFilePath: string,
+    onProgress?: (loaded: number, total: number) => void,
+  ): Promise<void> {
+    return this.client.getFileToPath(
+      resolveWebDavImportServerPath(this.source, relativePath),
+      localFilePath,
+      onProgress,
+    );
+  }
+
+  /**
+   * Resumable WebDAV import download. Uses the same .part + sidecar metadata
+   * engine as remote book downloads so a large book import can resume after
+   * network interruption, app backgrounding, or process restart.
+   */
+  async downloadFileResumable(
+    relativePath: string,
+    localFilePath: string,
+    onProgress?: (stats: DownloadProgressStats) => void,
+    options?: { signal?: DownloadInterruptSignal },
+  ): Promise<void> {
+    const serverPath = resolveWebDavImportServerPath(this.source, relativePath);
+    const backend: ResumableDownloadBackend = {
+      type: "webdav",
+      downloadToPathResumable: (path, localPartPath, downloadOptions) =>
+        this.client.downloadResumable(path, localPartPath, downloadOptions),
+      statFile: (path) => this.client.statFile(path),
+      probeRangeSupport: (path) => this.client.probeRangeSupport(path),
+    };
+    await downloadRemoteFileResumable(backend, serverPath, localFilePath, "webdav-import", {
+      onProgress,
+      signal: options?.signal,
+    });
   }
 }

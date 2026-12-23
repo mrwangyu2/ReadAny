@@ -1,21 +1,17 @@
+import type { DownloadProgress } from "@readany/core/sync";
 import { create } from "zustand";
-
-interface DownloadProgress {
-  downloaded: number;
-  total: number;
-}
 
 interface DownloadProgressState {
   progress: Record<string, DownloadProgress>;
-  setProgress: (bookId: string, downloaded: number, total: number) => void;
+  setProgress: (bookId: string, progress: DownloadProgress) => void;
   clearProgress: (bookId: string) => void;
 }
 
 export const useDownloadProgressStore = create<DownloadProgressState>((set) => ({
   progress: {},
-  setProgress: (bookId, downloaded, total) =>
+  setProgress: (bookId, progress) =>
     set((state) => ({
-      progress: { ...state.progress, [bookId]: { downloaded, total } },
+      progress: { ...state.progress, [bookId]: progress },
     })),
   clearProgress: (bookId) =>
     set((state) => {

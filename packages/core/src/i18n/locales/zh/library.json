@@ -159,7 +159,11 @@
     "detailsSelectedTags": "已选 {{count}} 个标签",
     "detailsNoTagsSelected": "未选择标签",
     "detailsManagedMetadataNote": "ReadAny 会维护这份元信息，用于书架展示、搜索和同步命名，不会修改原始书籍文件。",
-    "bookNotFound": "书籍不存在"
+    "bookNotFound": "书籍不存在",
+    "downloadCancelled": "已取消下载",
+    "webdavImportDownloadedOf": "已下载 {{downloaded}} / {{total}}",
+    "webdavImportDownloadingButton": "下载中 {{percent}}%",
+    "webdavImportImportingButton": "导入中..."
   },
   "home": {
     "library": "书库",
@@ -186,6 +190,12 @@
     "vec_queued": "排队中",
     "manageTags": "管理标签",
     "remote": "需下载",
-    "downloading": "下载中"
+    "downloading": "下载中",
+    "downloadResuming": "续传中",
+    "downloadPaused": "已暂停",
+    "downloadPausedResume": "下载已暂停，已保留进度，可继续下载",
+    "downloadEta": "剩余约 {{eta}}",
+    "downloadPause": "暂停",
+    "downloadCancel": "取消"
   }
 }

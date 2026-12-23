@@ -226,11 +226,12 @@ export function LibraryScreen() {
     renameTag,
   } = useLibraryStore();
 
-  const { downloadingBookId, downloadProgress, downloadBook } = useBookDownload({
-    loadBooks,
-    // Download finishes silently — user can re-tap the book to open it.
-    onSuccess: () => {},
-  });
+  const { downloadingBookId, downloadProgress, downloadBook, pauseDownload, cancelDownload } =
+    useBookDownload({
+      loadBooks,
+      // Download finishes silently — user can re-tap the book to open it.
+      onSuccess: () => {},
+    });
 
   const { vectorQueue, vectorizingBookId, vectorProgress, handleVectorize } = useVectorizationQueue(
     { extractorRef, nav },
@@ -758,6 +759,8 @@ export function LibraryScreen() {
             isQueued={vectorQueue.some((b) => b.id === item.book.id)}
             vectorProgress={vectorizingBookId === item.book.id ? vectorProgress : null}
             downloadProgress={downloadingBookId === item.book.id ? downloadProgress : null}
+            onPauseDownload={downloadingBookId === item.book.id ? pauseDownload : undefined}
+            onCancelDownload={downloadingBookId === item.book.id ? cancelDownload : undefined}
             isSelectionMode={selectionMode}
             isSelected={selectedBookIds.has(item.book.id)}
             onSelect={toggleBookSelection}
@@ -785,6 +788,8 @@ export function LibraryScreen() {
       vectorizingBookId,
       downloadingBookId,
       downloadProgress,
+      pauseDownload,
+      cancelDownload,
     ],
   );
 

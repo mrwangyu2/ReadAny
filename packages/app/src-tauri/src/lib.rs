@@ -110,7 +110,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             sync::commands::sync_vacuum_into,
             transfer::webdav_upload_file,
+            transfer::webdav_upload_file_range,
             transfer::webdav_download_file,
+            transfer::webdav_interrupt_download,
             sync::commands::sync_integrity_check,
             sync::commands::sync_hash_file,
             sync::commands::get_local_ip,

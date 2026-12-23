@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { type FetchOptions, type IPlatformService, setPlatformService } from "../services/platform";
 import {
@@ -138,6 +138,37 @@ describe("WebDavImportService request paths (issue #174)", () => {
         (r) => r.method === "GET" && r.url === "http://host:5005/home/Books/novel.epub",
       ),
     ).toBe(true);
+  });
+
+  it("streams downloads to a local file path when supported", async () => {
+    const downloadFile = vi.fn(
+      async (
+        _url: string,
+        _path: string,
+        options?: { onProgress?: (loaded: number, total: number) => void },
+      ) => {
+        options?.onProgress?.(10, 10);
+      },
+    );
+    setPlatformService({
+      async fetch() {
+        return new Response(null, { status: 200 });
+      },
+      downloadFile,
+    } as unknown as IPlatformService);
+    const service = new WebDavImportService(
+      createSource({ url: "http://host:5005/home/Books", remoteRoot: "" }),
+    );
+    const onProgress = vi.fn();
+
+    await service.downloadFileToPath("/novel.epub", "file:///tmp/novel.epub", onProgress);
+
+    expect(downloadFile).toHaveBeenCalledWith(
+      "http://host:5005/home/Books/novel.epub",
+      "file:///tmp/novel.epub",
+      expect.objectContaining({ onProgress: expect.any(Function) }),
+    );
+    expect(onProgress).toHaveBeenCalledWith(10, 10);
   });
 
   it("tests the connection against the resolved root prefix, not the bare origin root", async () => {

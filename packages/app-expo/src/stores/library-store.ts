@@ -15,6 +15,8 @@ import { runWithDbRetry } from "@readany/core/db/write-retry";
 import { getPlatformService } from "@readany/core/services";
 import type { Book, BookGroup, LibraryFilter, SortField, SortOrder } from "@readany/core/types";
 import { generateId } from "@readany/core/utils";
+import { File as ExpoFile } from "expo-file-system";
+import * as LegacyFileSystem from "expo-file-system/legacy";
 import { create } from "zustand";
 import { debouncedSave, loadFromFS } from "./persist";
 import { useVectorModelStore } from "./vector-model-store";
@@ -158,7 +160,6 @@ function bytesToBase64(bytes: Uint8Array): string {
 const MOBILE_IMPORT_METADATA_MAX_BYTES = 32 * 1024 * 1024;
 
 async function getMobileFileStat(path: string): Promise<{ size: number; md5?: string }> {
-  const LegacyFileSystem = await import("expo-file-system/legacy");
   const info = await LegacyFileSystem.getInfoAsync(path);
   return {
     size: info.exists && !info.isDirectory ? (info.size ?? 0) : 0,
@@ -313,9 +314,8 @@ async function copyBookToAppData(
     await platform.writeFile(absPath, sourceBytes);
   } else {
     // Use expo-file-system File.copy() for OS-level copy (no JS memory)
-    const ExpoFS = await import("expo-file-system");
-    const srcFile = new ExpoFS.File(srcPath);
-    const destFile = new ExpoFS.File(absPath);
+    const srcFile = new ExpoFile(srcPath);
+    const destFile = new ExpoFile(absPath);
     if (destFile.exists) {
       destFile.delete();
     }

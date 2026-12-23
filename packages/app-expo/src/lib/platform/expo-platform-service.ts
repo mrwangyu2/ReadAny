@@ -18,6 +18,10 @@ import type {
   IDatabase,
   IPlatformService,
   IWebSocket,
+  ResumableDownloadOptions,
+  ResumableDownloadResult,
+  UploadFileRangeOptions,
+  UploadFileRangeResult,
   WebSocketOptions,
 } from "@readany/core/services";
 import * as Clipboard from "expo-clipboard";
@@ -28,6 +32,11 @@ import * as LegacyFS from "expo-file-system/legacy";
 import * as Network from "expo-network";
 import * as SecureStore from "expo-secure-store";
 import * as Sharing from "expo-sharing";
+import {
+  interpretExpoDownloadResult,
+  normalizeExpoProgress,
+  parseRawHttpHeaders,
+} from "./download-response";
 
 /** Simple KV storage keys tracking (SecureStore doesn't have getAllKeys) */
 const KV_KEYS_INDEX = "__readany_kv_keys__";
@@ -327,6 +336,125 @@ export class ExpoPlatformService implements IPlatformService {
     }
   }
 
+  async downloadResumable(
+    url: string,
+    filePath: string,
+    options?: ResumableDownloadOptions,
+  ): Promise<ResumableDownloadResult> {
+    const effectiveUrl = options?.allowInsecure ? url.replace(/^https:\/\//i, "http://") : url;
+    const resumeFrom =
+      options?.resumeFrom !== undefined && Number.isFinite(options.resumeFrom)
+        ? Math.max(0, Math.floor(options.resumeFrom))
+        : 0;
+    let interruptKind: "pause" | "cancel" | undefined;
+
+    try {
+      if (options?.signal?.aborted) {
+        interruptKind = options.signal.reason;
+        throw new Error(
+          interruptKind === "cancel"
+            ? "File download cancelled by user"
+            : "Download paused by user",
+        );
+      }
+
+      // expo-file-system legacy requires the destination parent directory to exist.
+      const separator = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+      if (separator > 0) {
+        const parentDir = new Directory(filePath.substring(0, separator));
+        if (!parentDir.exists) {
+          parentDir.create({ intermediates: true });
+        }
+      }
+
+      // Android's native implementation treats resumeData as a byte offset,
+      // sends Range: bytes=<offset>-, and appends to the existing part file.
+      const resumeData = resumeFrom > 0 ? String(resumeFrom) : undefined;
+      const task = LegacyFS.createDownloadResumable(
+        effectiveUrl,
+        filePath,
+        {
+          headers: options?.headers,
+          sessionType: LegacyFS.FileSystemSessionType.FOREGROUND,
+        },
+        (progress) => {
+          try {
+            const normalized = normalizeExpoProgress(
+              progress.totalBytesWritten,
+              progress.totalBytesExpectedToWrite,
+              resumeFrom,
+            );
+            options?.onProgress?.(normalized.loaded, normalized.total);
+          } catch (error) {
+            console.warn("[ExpoPlatformService] resumable progress callback failed:", error);
+          }
+        },
+        resumeData,
+      );
+
+      // Do not auto-pause on AppState background/screen-off: the native
+      // download task should keep running while the screen is off. If the OS
+      // or network interrupts it, the .part file stays on disk and the next
+      // attempt resumes from that offset.
+      const unsubscribeInterrupt = options?.signal?.subscribe((reason) => {
+        interruptKind = reason;
+        try {
+          const pending = reason === "cancel" ? task.cancelAsync() : task.pauseAsync();
+          void Promise.resolve(pending).catch((error) => {
+            console.warn(`[ExpoPlatformService] Failed to ${reason} resumable download:`, error);
+          });
+        } catch (error) {
+          console.warn(`[ExpoPlatformService] ${reason} resumable download threw:`, error);
+        }
+      });
+
+      let result: Awaited<ReturnType<typeof task.downloadAsync>>;
+      try {
+        result = await task.downloadAsync();
+      } finally {
+        try {
+          unsubscribeInterrupt?.();
+        } catch {}
+      }
+      if (!result) {
+        if (interruptKind === "cancel") {
+          throw new Error("File download cancelled by user");
+        }
+        if (interruptKind === "pause") {
+          throw new Error("Download paused by user");
+        }
+        throw new Error(`File download cancelled: ${effectiveUrl}`);
+      }
+
+      let fileSize = 0;
+      try {
+        const file = new File(filePath);
+        fileSize = file.exists && Number.isFinite(file.size) ? file.size : 0;
+      } catch {
+        fileSize = 0;
+      }
+
+      return interpretExpoDownloadResult({
+        status: result.status,
+        headers: result.headers,
+        resumeFrom,
+        fileSize,
+      });
+    } catch (error) {
+      // Never let platform/module errors escape as unhandled rejections; the
+      // sync layer turns this into a user-facing error and keeps the part file.
+      if (interruptKind) {
+        throw new Error(
+          interruptKind === "cancel"
+            ? "Resumable download failed: File download cancelled by user"
+            : "Resumable download failed: Download paused by user",
+        );
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Resumable download failed: ${message}`);
+    }
+  }
+
   async uploadFile(url: string, filePath: string, options?: FileTransferOptions): Promise<void> {
     const effectiveUrl = options?.allowInsecure ? url.replace(/^https:\/\//i, "http://") : url;
     const task = LegacyFS.createUploadTask(
@@ -349,6 +477,49 @@ export class ExpoPlatformService implements IPlatformService {
     }
     if (result.status < 200 || result.status >= 300) {
       throw new Error(`File upload failed: ${result.status}`);
+    }
+  }
+
+  async uploadFileRange(
+    url: string,
+    filePath: string,
+    options?: UploadFileRangeOptions,
+  ): Promise<UploadFileRangeResult> {
+    const offset = Math.max(0, Math.floor(options?.offset ?? 0));
+    const length = Math.max(0, Math.floor(options?.length ?? 0));
+    const totalBytes = Math.max(offset + length, Math.floor(options?.totalBytes ?? 0));
+    if (length <= 0) {
+      return { status: 200 };
+    }
+
+    const effectiveUrl = options?.allowInsecure ? url.replace(/^https:\/\//i, "http://") : url;
+    try {
+      const base64 = await LegacyFS.readAsStringAsync(filePath, {
+        encoding: LegacyFS.EncodingType.Base64,
+        position: offset,
+        length,
+      });
+      const bytes = base64ToBytes(base64);
+      const end = offset + bytes.length - 1;
+      const body = bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength,
+      ) as ArrayBuffer;
+      const headers: Record<string, string> = {
+        ...(options?.headers ?? {}),
+        "Content-Type": "application/octet-stream",
+        "Content-Range": `bytes ${offset}-${end}/${totalBytes}`,
+      };
+      const response = await this._fetchWithXHR(
+        effectiveUrl,
+        { method: "PUT", headers, body },
+        "text",
+        300_000,
+      );
+      return { status: response.status };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Resumable upload chunk failed: ${message}`);
     }
   }
 
@@ -409,11 +580,17 @@ export class ExpoPlatformService implements IPlatformService {
           }
 
           // Create a Response-like object
+          let responseHeaders: Headers;
+          try {
+            responseHeaders = parseRawHttpHeaders(xhr.getAllResponseHeaders?.());
+          } catch {
+            responseHeaders = new Headers();
+          }
           const response = {
             status: xhr.status,
             statusText: xhr.statusText,
             ok: xhr.status >= 200 && xhr.status < 300,
-            headers: new Headers(),
+            headers: responseHeaders,
             text: async () => {
               if (responseType !== "arraybuffer") {
                 return textResponse;

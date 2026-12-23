@@ -3,6 +3,11 @@
  * Wraps WebDavClient to implement ISyncBackend interface.
  */
 
+import type {
+  RemoteFileMetadata,
+  ResumableDownloadOptions,
+  ResumableDownloadResult,
+} from "../services/platform";
 import {
   DEFAULT_WEBDAV_REMOTE_ROOT,
   type ISyncBackend,
@@ -123,6 +128,27 @@ export class WebDavBackend implements ISyncBackend {
     );
   }
 
+  async uploadFileRange(
+    path: string,
+    localFilePath: string,
+    options?: import("../services/platform").UploadFileRangeOptions,
+  ): Promise<import("../services/platform").UploadFileRangeResult> {
+    const resolved = this.resolvePath(path);
+    let result = await this.client.uploadFileRange(resolved, localFilePath, options);
+    if (result.status === 403 || result.status === 404 || result.status === 409) {
+      const parent = resolved.substring(0, resolved.lastIndexOf("/"));
+      if (parent && parent !== "/") {
+        try {
+          await this.client.ensureDirectory(parent);
+          result = await this.client.uploadFileRange(resolved, localFilePath, options);
+        } catch (error) {
+          console.warn(`[WebDAV] uploadFileRange directory heal failed for ${resolved}:`, error);
+        }
+      }
+    }
+    return result;
+  }
+
   async get(path: string): Promise<Uint8Array> {
     return this.client.get(this.resolvePath(path));
   }
@@ -140,6 +166,22 @@ export class WebDavBackend implements ISyncBackend {
     onProgress?: (loaded: number, total: number) => void,
   ): Promise<void> {
     return this.client.getFileToPath(this.resolvePath(path), localFilePath, onProgress);
+  }
+
+  async downloadToPathResumable(
+    path: string,
+    localPartPath: string,
+    options?: ResumableDownloadOptions,
+  ): Promise<ResumableDownloadResult> {
+    return this.client.downloadResumable(this.resolvePath(path), localPartPath, options);
+  }
+
+  async statFile(path: string): Promise<RemoteFileMetadata | null> {
+    return this.client.statFile(this.resolvePath(path));
+  }
+
+  async probeRangeSupport(path: string): Promise<boolean> {
+    return this.client.probeRangeSupport(this.resolvePath(path));
   }
 
   async getJSON<T>(path: string): Promise<T | null> {
@@ -173,13 +215,13 @@ export class WebDavBackend implements ISyncBackend {
     return this.client.exists(this.resolvePath(path));
   }
 
-  async move(fromPath: string, toPath: string): Promise<void> {
+  async move(fromPath: string, toPath: string, options?: { overwrite?: boolean }): Promise<void> {
     // Ensure the parent of the destination exists so MOVE can succeed.
     const destParent = toPath.substring(0, toPath.lastIndexOf("/"));
     if (destParent && destParent !== "/") {
       await this.client.ensureDirectory(this.resolvePath(destParent));
     }
-    await this.client.move(this.resolvePath(fromPath), this.resolvePath(toPath));
+    await this.client.move(this.resolvePath(fromPath), this.resolvePath(toPath), options);
   }
 
   async getDisplayName(): Promise<string> {

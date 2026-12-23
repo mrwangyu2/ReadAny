@@ -8,6 +8,13 @@
 import { Buffer } from "buffer";
 import i18n from "../i18n";
 import { getPlatformService } from "../services/platform";
+import type {
+  RemoteFileMetadata,
+  ResumableDownloadOptions,
+  ResumableDownloadResult,
+  UploadFileRangeOptions,
+  UploadFileRangeResult,
+} from "../services/platform";
 import type { DavResource } from "./sync-types";
 
 function stripControlChars(value: string): string {
@@ -259,6 +266,8 @@ export class WebDavClient {
    * it created minutes ago and keeps the retry helpers cheap.
    */
   private knownCollections = new Set<string>();
+  /** Cached Range capability per WebDAV base URL. */
+  private rangeSupportCache = new Map<string, boolean>();
 
   constructor(url: string, username: string, password: string, allowInsecure?: boolean) {
     // Normalize: remove control chars/whitespace and trailing slash
@@ -573,6 +582,39 @@ export class WebDavClient {
     console.log(`[WebDAV] PUT ${logPath} completed in ${Date.now() - startTime}ms`);
   }
 
+  /** Upload a byte range of a local file as a partial PUT (for resumable uploads). */
+  async uploadFileRange(
+    path: string,
+    localFilePath: string,
+    options?: UploadFileRangeOptions,
+  ): Promise<UploadFileRangeResult> {
+    const platform = getPlatformService();
+    if (!platform.uploadFileRange) {
+      throw new Error("Platform does not support direct file upload (resumable)");
+    }
+    const url = this.buildUrl(path);
+    const logPath = path.startsWith("/") ? path : `/${path}`;
+    const offset = Math.max(0, Math.floor(options?.offset ?? 0));
+    const length = Math.max(0, Math.floor(options?.length ?? 0));
+    const totalBytes = Math.max(offset + length, Math.floor(options?.totalBytes ?? 0));
+    console.log(`[WebDAV] PUT ${logPath} (range ${offset}+${length}/${totalBytes})`);
+    const result = await platform.uploadFileRange(url, localFilePath, {
+      ...options,
+      offset,
+      length,
+      totalBytes,
+      headers: {
+        ...this.getAuthHeaders(),
+        ...(options?.headers ?? {}),
+      },
+      allowInsecure: this.allowInsecure,
+    });
+    if (result.status >= 200 && result.status < 300) {
+      this.hadAuthSuccess = true;
+    }
+    return result;
+  }
+
   /** Upload a JSON object */
   async putJSON(path: string, data: unknown): Promise<void> {
     await this.put(path, JSON.stringify(data), "application/json");
@@ -653,6 +695,119 @@ export class WebDavClient {
     }
   }
 
+  /** Fetch file metadata (size / lastModified / etag) via PROPFIND Depth 0. */
+  async statFile(path: string): Promise<RemoteFileMetadata | null> {
+    const resp = await this.request("PROPFIND", path, {
+      headers: { Depth: "0" },
+      body: '<?xml version="1.0"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontentlength/><D:getlastmodified/><D:getetag/></D:prop></D:propfind>',
+      contentType: "application/xml",
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+    });
+    if (resp.status === 404 || resp.status === 409) return null;
+    if (!resp.ok && resp.status !== 207) {
+      throw new WebDavError(
+        resp.status === 401 ? "auth" : "http",
+        `WebDAV PROPFIND failed for ${path}: ${resp.status} ${resp.statusText || ""}`,
+        { status: resp.status, method: "PROPFIND", url: this.buildUrl(path) },
+      );
+    }
+
+    const xml = await resp.text();
+    const resource = parseFirstPropfindResource(xml);
+    if (!resource) {
+      throw new Error(`WebDAV PROPFIND returned no resource metadata for ${path}`);
+    }
+    const lastModified = resource.lastModified
+      ? new Date(resource.lastModified).getTime()
+      : undefined;
+    return {
+      ...(resource.contentLength !== undefined ? { size: resource.contentLength } : {}),
+      ...(resource.etag ? { etag: resource.etag } : {}),
+      ...(lastModified !== undefined && Number.isFinite(lastModified) && lastModified > 0
+        ? { lastModified }
+        : {}),
+    };
+  }
+
+  /**
+   * Probe whether the server honours HTTP Range requests. Uses HEAD with a
+   * tiny Range header so we never download a full body during the probe.
+   */
+  async probeRangeSupport(path: string): Promise<boolean> {
+    const cacheKey = this.baseUrl;
+    const cached = this.rangeSupportCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+
+    let supported = false;
+    let cacheable = true;
+    try {
+      const resp = await getPlatformService().fetch(this.buildUrl(path), {
+        method: "HEAD",
+        headers: { ...this.getAuthHeaders(), Range: "bytes=0-0" },
+        allowInsecure: this.allowInsecure,
+        timeoutMs: 10_000,
+        responseType: "text",
+      });
+      if (resp.status === 206) {
+        supported = true;
+      } else if (resp.ok) {
+        const acceptRanges = resp.headers?.get?.("accept-ranges")?.toLowerCase() ?? "";
+        supported = acceptRanges === "bytes";
+      }
+      if (
+        resp.status === 401 ||
+        resp.status === 403 ||
+        resp.status === 408 ||
+        resp.status === 429 ||
+        resp.status >= 500
+      ) {
+        cacheable = false;
+      }
+    } catch {
+      supported = false;
+      cacheable = false;
+    }
+
+    if (cacheable) {
+      this.rangeSupportCache.set(cacheKey, supported);
+    }
+    return supported;
+  }
+
+  /**
+   * Resumable native file download. Delegates to the active platform service;
+   * throws when the platform has no resumable capability so the sync layer can
+   * fall back to the legacy path.
+   */
+  async downloadResumable(
+    path: string,
+    localFilePath: string,
+    options?: ResumableDownloadOptions,
+  ): Promise<ResumableDownloadResult> {
+    const platform = getPlatformService();
+    if (!platform.downloadResumable) {
+      throw new Error("Platform does not support direct file download (resumable)");
+    }
+    const url = this.buildUrl(path);
+    const logPath = path.startsWith("/") ? path : `/${path}`;
+    const resumeFrom = Math.max(0, Math.floor(options?.resumeFrom ?? 0));
+    console.log(`[WebDAV] GET ${logPath} (resumable resumeFrom=${resumeFrom})`);
+    const startTime = Date.now();
+    const result = await platform.downloadResumable(url, localFilePath, {
+      headers: this.getAuthHeaders(),
+      allowInsecure: this.allowInsecure,
+      resumeFrom,
+      onProgress: options?.onProgress,
+    });
+    if (result.status >= 200 && result.status < 300) {
+      this.hadAuthSuccess = true;
+    }
+    console.log(
+      `[WebDAV] GET ${logPath} resumable completed in ${Date.now() - startTime}ms (status: ${result.status}, resumeFrom=${resumeFrom})`,
+    );
+    return result;
+  }
+
   async getFileToPath(
     path: string,
     localFilePath: string,
@@ -716,12 +871,12 @@ export class WebDavClient {
    * Move/rename a resource (MOVE).
    * `Overwrite: F` instructs the server to refuse if `toPath` already exists.
    */
-  async move(fromPath: string, toPath: string): Promise<void> {
+  async move(fromPath: string, toPath: string, options?: { overwrite?: boolean }): Promise<void> {
     const destination = this.buildUrl(toPath);
     const resp = await this.request("MOVE", fromPath, {
       headers: {
         Destination: destination,
-        Overwrite: "F",
+        Overwrite: options?.overwrite ? "T" : "F",
       },
     });
     // 201 Created (target newly created) and 204 No Content (target overwritten) are success.
@@ -848,6 +1003,30 @@ function parsePropfindResponse(xml: string, basePath: string, requestUrl: string
   return resources;
 }
 
+function parseResourceBlock(block: string, hrefPath: string): DavResource {
+  const isCollection = /<(?:(?:\w+):)?collection\b[^>]*\/?>/i.test(block);
+  const contentLengthStr = extractTagContent(block, "getcontentlength");
+  const lastModified = extractTagContent(block, "getlastmodified");
+  const etag = extractTagContent(block, "getetag")?.replace(/"/g, "");
+  return {
+    href: hrefPath,
+    name: filenameFromPath(hrefPath),
+    isCollection,
+    contentLength: contentLengthStr ? Number.parseInt(contentLengthStr, 10) : undefined,
+    lastModified: lastModified || undefined,
+    etag: etag || undefined,
+  };
+}
+
+/** Parse the first resource in a PROPFIND response (works for Depth: 0 self responses). */
+function parseFirstPropfindResource(xml: string): DavResource | null {
+  const responseRegex = /<(?:[\w-]+:)?response\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?response>/i;
+  const match = responseRegex.exec(xml);
+  if (!match) return null;
+  const href = extractTagContent(match[1], "href") || "";
+  return parseResourceBlock(match[1], href);
+}
+
 function parsePropfindBlocks(
   blocks: string[],
   basePath: string,
@@ -859,20 +1038,7 @@ function parsePropfindBlocks(
     const href = extractTagContent(block, "href") || "";
     const hrefPath = normalizeWebDavPath(getPathnameFromHref(href, requestUrl));
     if (!isDirectChildPath(basePath, hrefPath)) continue;
-
-    const isCollection = /<(?:(?:\w+):)?collection\b[^>]*\/?>/i.test(block);
-    const contentLengthStr = extractTagContent(block, "getcontentlength");
-    const lastModified = extractTagContent(block, "getlastmodified");
-    const etag = extractTagContent(block, "getetag")?.replace(/"/g, "");
-
-    resources.push({
-      href: hrefPath,
-      name: filenameFromPath(hrefPath),
-      isCollection,
-      contentLength: contentLengthStr ? Number.parseInt(contentLengthStr, 10) : undefined,
-      lastModified: lastModified || undefined,
-      etag: etag || undefined,
-    });
+    resources.push(parseResourceBlock(block, hrefPath));
   }
 
   return resources;

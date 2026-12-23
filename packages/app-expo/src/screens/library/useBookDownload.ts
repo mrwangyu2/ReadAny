@@ -1,6 +1,7 @@
 import { getPlatformService } from "@readany/core/services";
+import type { DownloadControl, DownloadProgress } from "@readany/core/sync";
 import type { Book } from "@readany/core/types";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert } from "react-native";
 
@@ -13,10 +14,16 @@ export function useBookDownload({ loadBooks, onSuccess }: UseBookDownloadOptions
   const { t } = useTranslation();
   const [downloadingBookId, setDownloadingBookId] = useState<string | null>(null);
   const [downloadingBookTitle, setDownloadingBookTitle] = useState("");
-  const [downloadProgress, setDownloadProgress] = useState<{
-    downloaded: number;
-    total: number;
-  } | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
+  const activeControllerRef = useRef<DownloadControl | null>(null);
+
+  const pauseDownload = useCallback(() => {
+    activeControllerRef.current?.pause();
+  }, []);
+
+  const cancelDownload = useCallback(() => {
+    activeControllerRef.current?.cancel();
+  }, []);
 
   const downloadBook = useCallback(
     async (book: Book) => {
@@ -24,10 +31,13 @@ export function useBookDownload({ loadBooks, onSuccess }: UseBookDownloadOptions
       setDownloadingBookId(book.id);
       setDownloadingBookTitle(bookTitle);
       setDownloadProgress(null);
+      let controller: DownloadControl | null = null;
 
       try {
+        const { createDownloadController, downloadBookFile } = await import("@readany/core/sync");
+        controller = createDownloadController();
+        activeControllerRef.current = controller;
         const { useSyncStore } = await import("@readany/core/stores/sync-store");
-        const { downloadBookFile } = await import("@readany/core/sync");
         const { updateBook } = await import("@readany/core/db/database");
 
         const syncStore = useSyncStore.getState();
@@ -60,9 +70,15 @@ export function useBookDownload({ loadBooks, onSuccess }: UseBookDownloadOptions
         const { createSyncBackend } = await import("@readany/core/sync/sync-backend-factory");
         const backend = createSyncBackend(syncStore.config, password);
 
-        const outcome = await downloadBookFile(backend, book.id, book.filePath, (progress) => {
-          setDownloadProgress(progress);
-        });
+        const outcome = await downloadBookFile(
+          backend,
+          book.id,
+          book.filePath,
+          (progress) => {
+            setDownloadProgress(progress);
+          },
+          { signal: controller.signal },
+        );
         await loadBooks();
 
         if (outcome === "not-found") {
@@ -73,6 +89,16 @@ export function useBookDownload({ loadBooks, onSuccess }: UseBookDownloadOptions
               "远端没有这本书的文件，可能源设备还未上传成功。请回到那台设备重新打开/同步一次，或在此处重新导入。",
             ),
           );
+          return false;
+        }
+        if (outcome === "paused") {
+          Alert.alert(
+            t("common.tip", "提示"),
+            t("library.downloadPausedResume", "下载已暂停，已保留进度，可继续下载"),
+          );
+          return false;
+        }
+        if (outcome === "cancelled") {
           return false;
         }
         if (outcome === "error") {
@@ -100,6 +126,9 @@ export function useBookDownload({ loadBooks, onSuccess }: UseBookDownloadOptions
         Alert.alert(t("common.error", "错误"), t("library.downloadFailed", "下载失败，请重试"));
         return false;
       } finally {
+        if (controller && activeControllerRef.current === controller) {
+          activeControllerRef.current = null;
+        }
         setDownloadingBookId(null);
         setDownloadingBookTitle("");
         setDownloadProgress(null);
@@ -108,5 +137,12 @@ export function useBookDownload({ loadBooks, onSuccess }: UseBookDownloadOptions
     [loadBooks, onSuccess, t],
   );
 
-  return { downloadingBookId, downloadingBookTitle, downloadProgress, downloadBook };
+  return {
+    downloadingBookId,
+    downloadingBookTitle,
+    downloadProgress,
+    downloadBook,
+    pauseDownload,
+    cancelDownload,
+  };
 }

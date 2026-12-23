@@ -35,6 +35,55 @@ export interface FileTransferOptions {
   onProgress?: (loaded: number, total: number) => void;
 }
 
+/** Options for resumable native file downloads. */
+export interface ResumableDownloadOptions extends FileTransferOptions {
+  /** Bytes already persisted in the local part file; the request resumes from this offset. */
+  resumeFrom?: number;
+  /** Optional interruption signal for user pause/cancel. */
+  signal?: DownloadInterruptSignal;
+}
+
+export type DownloadInterruptKind = "pause" | "cancel";
+
+export interface DownloadInterruptSignal {
+  readonly aborted: boolean;
+  readonly reason?: DownloadInterruptKind;
+  /** Subscribe to interruption; returns an unsubscribe function. */
+  subscribe(listener: (reason: DownloadInterruptKind) => void): () => void;
+}
+
+/** Result reported by a resumable native download attempt. */
+export interface ResumableDownloadResult {
+  /** HTTP status code (200, 206, 416, 4xx, 5xx...). */
+  status: number;
+  /** Total size of the remote file when known. */
+  totalBytes?: number;
+  /** Bytes written during this attempt (excluding resumed prefix). */
+  bytesWritten?: number;
+  /** True when the server ignored Range and the download restarted from byte 0. */
+  restartedFromZero?: boolean;
+}
+
+/** Options for uploading a byte range of a local file to a remote URL. */
+export interface UploadFileRangeOptions extends FileTransferOptions {
+  offset: number;
+  length: number;
+  totalBytes: number;
+}
+
+/** Result reported by a byte-range upload attempt. */
+export interface UploadFileRangeResult {
+  /** HTTP status code returned by the server. */
+  status: number;
+}
+
+/** Metadata fetched from a remote backend for resume validation. */
+export interface RemoteFileMetadata {
+  size?: number;
+  lastModified?: number;
+  etag?: string;
+}
+
 export interface UpdateInfo {
   version: string;
   notes?: string;
@@ -92,7 +141,28 @@ export interface IPlatformService {
   // ---- Network (for scenarios requiring custom headers) ----
   fetch(url: string, options?: FetchOptions): Promise<Response>;
   downloadFile?(url: string, filePath: string, options?: FileTransferOptions): Promise<void>;
+  /**
+   * Resumable native download into `filePath`. Platforms that support it should
+   * append to an existing part file when `resumeFrom > 0`, send an HTTP Range
+   * request, and report the final HTTP status so the sync layer can detect
+   * servers that ignored Range (200 instead of 206).
+   */
+  downloadResumable?(
+    url: string,
+    filePath: string,
+    options?: ResumableDownloadOptions,
+  ): Promise<ResumableDownloadResult>;
   uploadFile?(url: string, filePath: string, options?: FileTransferOptions): Promise<void>;
+  /**
+   * Upload a byte range of a local file as a partial PUT (with Content-Range).
+   * Returns the HTTP status so the caller can detect servers that reject or
+   * ignore partial uploads.
+   */
+  uploadFileRange?(
+    url: string,
+    filePath: string,
+    options?: UploadFileRangeOptions,
+  ): Promise<UploadFileRangeResult>;
   createWebSocket(url: string, options?: WebSocketOptions): Promise<IWebSocket>;
 
   // ---- App info ----

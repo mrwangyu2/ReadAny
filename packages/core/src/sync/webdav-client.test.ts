@@ -319,6 +319,164 @@ describe("WebDavClient PUT/mkcol self-healing", () => {
   });
 });
 
+describe("WebDavClient resumable download helpers", () => {
+  afterEach(() => {
+    setPlatformService(null as unknown as IPlatformService);
+  });
+
+  it("statFile parses a Depth 0 PROPFIND response", async () => {
+    const calls: Array<{ method?: string; url: string }> = [];
+    installFetchStub((url, options) => {
+      calls.push({ method: String(options?.method ?? "GET"), url });
+      const xml = `<?xml version="1.0" encoding="utf-8"?>
+        <D:multistatus xmlns:D="DAV:">
+          <D:response>
+            <D:href>/dav/readany/data/books/Test/mock.epub</D:href>
+            <D:propstat>
+              <D:prop>
+                <D:resourcetype/>
+                <D:getcontentlength>1234</D:getcontentlength>
+                <D:getlastmodified>Wed, 21 Oct 2015 07:28:00 GMT</D:getlastmodified>
+                <D:getetag>"etag-1"</D:getetag>
+              </D:prop>
+              <D:status>HTTP/1.1 200 OK</D:status>
+            </D:propstat>
+          </D:response>
+        </D:multistatus>`;
+      return new Response(xml, { status: 207 });
+    });
+
+    const client = new WebDavClient("https://dav.example.com/dav", "alice", "secret");
+    const meta = await client.statFile("/readany/data/books/Test/mock.epub");
+
+    expect(calls[0].method).toBe("PROPFIND");
+    expect(meta).toEqual({
+      size: 1234,
+      etag: "etag-1",
+      lastModified: Date.parse("Wed, 21 Oct 2015 07:28:00 GMT"),
+    });
+  });
+
+  it("statFile returns null on 404", async () => {
+    installFetchStub(() => new Response(null, { status: 404 }));
+    const client = new WebDavClient("https://dav.example.com/dav", "alice", "secret");
+    await expect(client.statFile("/readany/missing.epub")).resolves.toBeNull();
+  });
+
+  it("probeRangeSupport uses HEAD with Range and caches the result", async () => {
+    const calls: Array<{ method?: string; url: string; headers?: Record<string, string> }> = [];
+    installFetchStub((url, options) => {
+      calls.push({
+        method: String(options?.method ?? "GET"),
+        url,
+        headers: options?.headers as Record<string, string>,
+      });
+      return new Response(null, { status: 206, headers: { "Accept-Ranges": "bytes" } });
+    });
+
+    const client = new WebDavClient("https://dav.example.com/dav", "alice", "secret");
+    await expect(client.probeRangeSupport("/a.epub")).resolves.toBe(true);
+    await expect(client.probeRangeSupport("/b.epub")).resolves.toBe(true);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe("HEAD");
+    expect(calls[0].headers?.Range).toBe("bytes=0-0");
+    expect(calls[0].headers?.Authorization).toMatch(/^Basic /);
+  });
+
+  it("probeRangeSupport returns false for a 200 without Accept-Ranges and does not cache auth failures", async () => {
+    let call = 0;
+    installFetchStub(() => {
+      call += 1;
+      if (call === 1) return new Response(null, { status: 401 });
+      return new Response(null, { status: 200 });
+    });
+    const client = new WebDavClient("https://dav.example.com/dav", "alice", "secret");
+    await expect(client.probeRangeSupport("/a.epub")).resolves.toBe(false);
+    await expect(client.probeRangeSupport("/a.epub")).resolves.toBe(false);
+    await expect(client.probeRangeSupport("/a.epub")).resolves.toBe(false);
+    expect(call).toBe(2);
+  });
+
+  it("downloadResumable delegates to platform.downloadResumable with auth and progress", async () => {
+    const downloadResumable = vi.fn(async () => ({
+      status: 206,
+      totalBytes: 100,
+      bytesWritten: 40,
+    }));
+    setPlatformService({
+      platformType: "android",
+      isMobile: true,
+      isDesktop: false,
+      fetch: vi.fn(),
+      downloadResumable,
+    } as unknown as IPlatformService);
+
+    const client = new WebDavClient("https://dav.example.com/dav", "alice", "secret", true);
+    const onProgress = vi.fn();
+    const result = await client.downloadResumable("/path with space/book.epub", "/appdata/part", {
+      resumeFrom: 60,
+      onProgress,
+    });
+
+    expect(result).toEqual({ status: 206, totalBytes: 100, bytesWritten: 40 });
+    expect(downloadResumable).toHaveBeenCalledWith(
+      "https://dav.example.com/dav/path%20with%20space/book.epub",
+      "/appdata/part",
+      expect.objectContaining({
+        resumeFrom: 60,
+        allowInsecure: true,
+        onProgress,
+        headers: expect.objectContaining({ Authorization: expect.stringMatching(/^Basic /) }),
+      }),
+    );
+  });
+
+  it("downloadResumable throws an unsupported error when the platform lacks the capability", async () => {
+    setPlatformService({
+      platformType: "web",
+      isMobile: false,
+      isDesktop: false,
+      fetch: vi.fn(),
+    } as unknown as IPlatformService);
+    const client = new WebDavClient("https://dav.example.com/dav", "alice", "secret");
+    await expect(client.downloadResumable("/a.epub", "/tmp/a")).rejects.toThrow(
+      /Platform does not support direct file download/,
+    );
+  });
+
+  it("uploadFileRange delegates to platform.uploadFileRange with auth and normalized range", async () => {
+    const uploadFileRange = vi.fn(async () => ({ status: 201 }));
+    setPlatformService({
+      platformType: "android",
+      isMobile: true,
+      isDesktop: false,
+      fetch: vi.fn(),
+      uploadFileRange,
+    } as unknown as IPlatformService);
+    const client = new WebDavClient("https://dav.example.com/dav", "alice", "secret", true);
+
+    const result = await client.uploadFileRange("/path with space/book.epub", "/appdata/book", {
+      offset: 2048,
+      length: 1024,
+      totalBytes: 4096,
+    });
+
+    expect(result).toEqual({ status: 201 });
+    expect(uploadFileRange).toHaveBeenCalledWith(
+      "https://dav.example.com/dav/path%20with%20space/book.epub",
+      "/appdata/book",
+      expect.objectContaining({
+        offset: 2048,
+        length: 1024,
+        totalBytes: 4096,
+        allowInsecure: true,
+        headers: expect.objectContaining({ Authorization: expect.stringMatching(/^Basic /) }),
+      }),
+    );
+  });
+});
+
 describe("sanitizeWebDavRemoteRoot", () => {
   it("preserves case because WebDAV paths can be case-sensitive", () => {
     expect(sanitizeWebDavRemoteRoot("ReadAny/DeviceSync")).toBe("ReadAny/DeviceSync");

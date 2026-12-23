@@ -1,5 +1,3 @@
-import type { RootStackParamList } from "@/navigation/RootNavigator";
-import { useLibraryStore } from "@/stores/library-store";
 import {
   BookOpenIcon,
   CheckIcon,
@@ -7,29 +5,24 @@ import {
   ChevronRightIcon,
   CloudIcon,
   LibraryIcon,
-  Loader2Icon,
   SearchIcon,
 } from "@/components/ui/Icon";
 import { useResponsiveLayout } from "@/hooks/use-responsive-layout";
+import type { RootStackParamList } from "@/navigation/RootNavigator";
+import { useLibraryStore } from "@/stores/library-store";
+import { fontSize, fontWeight, radius, useColors, useTheme, withOpacity } from "@/styles/theme";
+import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import {
-  fontSize,
-  fontWeight,
-  radius,
-  useColors,
-  useTheme,
-  withOpacity,
-} from "@/styles/theme";
-import {
+  type ImportBooksResult,
+  type WebDavImportEntry,
+  WebDavImportService,
+  type WebDavImportSource,
+  type WebDavImportSourceKind,
   createImportDuplicateIndex,
   findLikelyDuplicateBook,
   normalizeImportIdentity,
-  WebDavImportService,
-  type ImportBooksResult,
-  type WebDavImportEntry,
-  type WebDavImportSource,
-  type WebDavImportSourceKind,
 } from "@readany/core";
-import type { NativeStackScreenProps } from "@react-navigation/native-stack";
+import { formatEta, formatSpeed, formatBytes as formatTransferBytes } from "@readany/core/utils";
 import { File, Paths } from "expo-file-system";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -49,7 +42,16 @@ type Props = NativeStackScreenProps<RootStackParamList, "WebDavImportBrowser">;
 type ImportState =
   | { phase: "idle" }
   | { phase: "loading" }
-  | { phase: "downloading"; current: number; total: number; currentName: string }
+  | {
+      phase: "downloading";
+      current: number;
+      total: number;
+      currentName: string;
+      downloaded?: number;
+      totalBytes?: number;
+      bytesPerSecond?: number;
+      etaSeconds?: number;
+    }
   | { phase: "importing"; total: number };
 
 function formatBytes(size: number): string {
@@ -77,17 +79,19 @@ function sanitizeFilename(name: string): string {
   return name.replace(/[\\/:*?"<>|\[\]{}#%&]/g, "_").trim() || `book-${Date.now()}`;
 }
 
-function createTempImportFile(bytes: Uint8Array, originalName: string): { uri: string; name: string } {
+function createTempImportTarget(originalName: string): { uri: string; name: string } {
   const safeName = sanitizeFilename(originalName);
   const file = new File(Paths.cache, `readany-webdav-${Date.now()}-${safeName}`);
   if (file.exists) {
     file.delete();
   }
-  file.write(bytes);
   return { uri: file.uri, name: safeName };
 }
 
-function getSourceLabel(kind: WebDavImportSourceKind, t: ReturnType<typeof useTranslation>["t"]): string {
+function getSourceLabel(
+  kind: WebDavImportSourceKind,
+  t: ReturnType<typeof useTranslation>["t"],
+): string {
   return kind === "saved"
     ? t("library.importSourceSavedWebDav", "我的 WebDAV")
     : t("library.importSourceTemporaryWebDav", "连接其他 WebDAV");
@@ -382,6 +386,25 @@ export function WebDavImportBrowserScreen({ navigation, route }: Props) {
           fontSize: fontSize.xs,
           color: colors.mutedForeground,
         },
+        footerStats: {
+          marginTop: 3,
+          fontSize: fontSize.xs,
+          fontWeight: fontWeight.medium,
+          color: colors.foreground,
+          fontVariant: ["tabular-nums"],
+        },
+        downloadProgressTrack: {
+          marginTop: 6,
+          height: 4,
+          borderRadius: 2,
+          backgroundColor: withOpacity(colors.mutedForeground, 0.2),
+          overflow: "hidden",
+        },
+        downloadProgressFill: {
+          height: 4,
+          borderRadius: 2,
+          backgroundColor: colors.primary,
+        },
         footerActions: {
           flexDirection: "row",
           gap: 8,
@@ -522,40 +545,49 @@ export function WebDavImportBrowserScreen({ navigation, route }: Props) {
       try {
         for (let index = 0; index < targets.length; index += 1) {
           const entry = targets[index];
+          const tempFile = createTempImportTarget(entry.name);
+          tempFiles.push(tempFile);
+          const fallbackTotal = entry.size > 0 ? entry.size : 0;
           setImportState({
             phase: "downloading",
             current: index + 1,
             total: targets.length,
             currentName: entry.name,
+            downloaded: 0,
+            totalBytes: fallbackTotal,
+            bytesPerSecond: 0,
           });
-          const bytes = await service.downloadFile(entry.relativePath);
-          tempFiles.push(createTempImportFile(bytes, entry.name));
+          await service.downloadFileResumable(entry.relativePath, tempFile.uri, (stats) => {
+            setImportState({
+              phase: "downloading",
+              current: index + 1,
+              total: targets.length,
+              currentName: entry.name,
+              downloaded: stats.downloaded,
+              totalBytes: stats.total > 0 ? stats.total : fallbackTotal,
+              bytesPerSecond: stats.bytesPerSecond,
+              ...(stats.etaSeconds !== undefined ? { etaSeconds: stats.etaSeconds } : {}),
+            });
+          });
         }
 
         setImportState({ phase: "importing", total: tempFiles.length });
         const result = await importBooks(tempFiles);
         setImportState({ phase: "idle" });
         setSelectedPaths([]);
-        Alert.alert(
-          t("common.success", "成功！"),
-          formatImportResultMessage(t, result),
-          [
-            {
-              text: t("library.webdavImportContinue", "继续浏览"),
-              style: "cancel",
-            },
-            {
-              text: t("library.webdavImportBackToLibrary", "返回书库"),
-              onPress: () => navigation.goBack(),
-            },
-          ],
-        );
+        Alert.alert(t("common.success", "成功！"), formatImportResultMessage(t, result), [
+          {
+            text: t("library.webdavImportContinue", "继续浏览"),
+            style: "cancel",
+          },
+          {
+            text: t("library.webdavImportBackToLibrary", "返回书库"),
+            onPress: () => navigation.goBack(),
+          },
+        ]);
       } catch (err) {
         setImportState({ phase: "idle" });
-        Alert.alert(
-          t("common.failed", "失败"),
-          err instanceof Error ? err.message : String(err),
-        );
+        Alert.alert(t("common.failed", "失败"), err instanceof Error ? err.message : String(err));
       } finally {
         for (const tempFile of tempFiles) {
           try {
@@ -596,10 +628,7 @@ export function WebDavImportBrowserScreen({ navigation, route }: Props) {
         await runImport(targets);
       } catch (err) {
         setImportState({ phase: "idle" });
-        Alert.alert(
-          t("common.failed", "失败"),
-          err instanceof Error ? err.message : String(err),
-        );
+        Alert.alert(t("common.failed", "失败"), err instanceof Error ? err.message : String(err));
       }
     })();
   };
@@ -609,7 +638,9 @@ export function WebDavImportBrowserScreen({ navigation, route }: Props) {
       return (
         <View style={s.stateWrap}>
           <ActivityIndicator size="large" color={colors.primary} />
-          <Text style={s.stateTitle}>{t("library.webdavImportLoading", "正在读取远端书库...")}</Text>
+          <Text style={s.stateTitle}>
+            {t("library.webdavImportLoading", "正在读取远端书库...")}
+          </Text>
           <Text style={s.stateDesc}>
             {t("library.webdavImportBrowserSubtitle", "浏览远端目录，挑书导入当前书架。")}
           </Text>
@@ -672,7 +703,10 @@ export function WebDavImportBrowserScreen({ navigation, route }: Props) {
                 {entry.isDirectory ? (
                   <LibraryIcon size={18} color={colors.primary} />
                 ) : (
-                  <BookOpenIcon size={18} color={entry.importable ? colors.primary : colors.mutedForeground} />
+                  <BookOpenIcon
+                    size={18}
+                    color={entry.importable ? colors.primary : colors.mutedForeground}
+                  />
                 )}
               </View>
               <View style={s.entryText}>
@@ -691,7 +725,7 @@ export function WebDavImportBrowserScreen({ navigation, route }: Props) {
                 <Text style={s.entryMeta} numberOfLines={1}>
                   {entry.isDirectory
                     ? t("library.webdavImportFolderMeta", {
-                      defaultValue: "文件夹 · {{date}}",
+                        defaultValue: "文件夹 · {{date}}",
                         date: entry.lastModified ? formatDate(entry.lastModified) : "—",
                       })
                     : t("library.webdavImportFileMeta", {
@@ -741,7 +775,14 @@ export function WebDavImportBrowserScreen({ navigation, route }: Props) {
 
   const footerMeta =
     importState.phase === "downloading"
-      ? importState.currentName
+      ? importState.totalBytes && importState.totalBytes > 0
+        ? `${importState.currentName} · ${Math.min(
+            100,
+            Math.round(((importState.downloaded ?? 0) / importState.totalBytes) * 100),
+          )}% (${formatBytes(importState.downloaded ?? 0)} / ${formatBytes(importState.totalBytes)})`
+        : importState.downloaded && importState.downloaded > 0
+          ? `${importState.currentName} · ${formatBytes(importState.downloaded)}`
+          : importState.currentName
       : selectedCount > 0
         ? t("library.webdavImportSelectionHint", "可以继续多选，或直接导入所选")
         : t("library.webdavImportFolderHint", {
@@ -751,6 +792,20 @@ export function WebDavImportBrowserScreen({ navigation, route }: Props) {
           });
 
   const importBusy = importState.phase !== "idle";
+  const downloadingState = importState.phase === "downloading" ? importState : null;
+  const downloadingPct =
+    downloadingState?.totalBytes && downloadingState.totalBytes > 0
+      ? Math.min(
+          100,
+          Math.round(((downloadingState.downloaded ?? 0) / downloadingState.totalBytes) * 100),
+        )
+      : null;
+  const downloadingEtaText = downloadingState?.etaSeconds
+    ? t("home.downloadEta", {
+        defaultValue: "剩余约 {{eta}}",
+        eta: formatEta(downloadingState.etaSeconds),
+      })
+    : "";
 
   return (
     <SafeAreaView style={s.container}>
@@ -773,9 +828,7 @@ export function WebDavImportBrowserScreen({ navigation, route }: Props) {
           <View style={s.breadcrumbRow}>
             <View style={s.breadcrumbChip}>
               <Text style={s.breadcrumbText} numberOfLines={1}>
-                {currentPath === "/"
-                  ? t("library.webdavImportRootLabel", "浏览起点")
-                  : currentPath}
+                {currentPath === "/" ? t("library.webdavImportRootLabel", "浏览起点") : currentPath}
               </Text>
             </View>
           </View>
@@ -798,7 +851,8 @@ export function WebDavImportBrowserScreen({ navigation, route }: Props) {
             <View style={s.summaryRow}>
               <Text style={s.summaryText}>
                 {t("library.webdavImportSummary", {
-                  defaultValue: "当前可见 {{count}} 项，其中 {{books}} 本可导入，{{duplicates}} 本可能重复",
+                  defaultValue:
+                    "当前可见 {{count}} 项，其中 {{books}} 本可导入，{{duplicates}} 本可能重复",
                   count: visibleEntries.length,
                   books: importableVisibleEntries.length,
                   duplicates: likelyDuplicateVisibleCount,
@@ -826,10 +880,40 @@ export function WebDavImportBrowserScreen({ navigation, route }: Props) {
         <View pointerEvents="box-none" style={s.footerBar}>
           <View style={s.footerInner}>
             <View style={s.footerCopy}>
-              <Text style={s.footerTitle}>{footerTitle}</Text>
-              <Text style={s.footerMeta} numberOfLines={1}>
-                {footerMeta}
+              <Text style={s.footerTitle} numberOfLines={1}>
+                {footerTitle}
+                {downloadingPct !== null ? ` · ${downloadingPct}%` : ""}
               </Text>
+              {downloadingState ? (
+                <>
+                  <Text style={s.footerMeta} numberOfLines={1}>
+                    {downloadingState.currentName}
+                  </Text>
+                  <View style={s.downloadProgressTrack}>
+                    <View style={[s.downloadProgressFill, { width: `${downloadingPct ?? 0}%` }]} />
+                  </View>
+                  <Text style={s.footerStats} numberOfLines={1}>
+                    {t("library.webdavImportDownloadedOf", {
+                      defaultValue: "已下载 {{downloaded}} / {{total}}",
+                      downloaded: formatTransferBytes(downloadingState.downloaded ?? 0),
+                      total:
+                        downloadingState.totalBytes && downloadingState.totalBytes > 0
+                          ? formatTransferBytes(downloadingState.totalBytes)
+                          : "—",
+                    })}
+                    {` · ${formatSpeed(downloadingState.bytesPerSecond ?? 0)}`}
+                  </Text>
+                  {downloadingEtaText.length > 0 ? (
+                    <Text style={s.footerMeta} numberOfLines={1}>
+                      {downloadingEtaText}
+                    </Text>
+                  ) : null}
+                </>
+              ) : (
+                <Text style={s.footerMeta} numberOfLines={1}>
+                  {footerMeta}
+                </Text>
+              )}
             </View>
             <View style={s.footerActions}>
               {selectedCount > 0 ? (
@@ -839,7 +923,9 @@ export function WebDavImportBrowserScreen({ navigation, route }: Props) {
                   activeOpacity={0.85}
                   disabled={importBusy}
                 >
-                  <Text style={s.footerGhostText}>{t("library.webdavImportClearSelection", "清空")}</Text>
+                  <Text style={s.footerGhostText}>
+                    {t("library.webdavImportClearSelection", "清空")}
+                  </Text>
                 </TouchableOpacity>
               ) : null}
               <TouchableOpacity
@@ -848,13 +934,22 @@ export function WebDavImportBrowserScreen({ navigation, route }: Props) {
                 activeOpacity={0.9}
                 disabled={selectedCount === 0 || importBusy}
               >
-                {importBusy ? <Loader2Icon size={14} color={colors.primaryForeground} /> : null}
+                {importBusy ? (
+                  <ActivityIndicator size="small" color={colors.primaryForeground} />
+                ) : null}
                 <Text style={s.footerPrimaryText}>
-                  {selectedCount > 0
-                    ? t("library.webdavImportImportSelectedCount", {
-                        count: selectedCount,
+                  {importState.phase === "downloading"
+                    ? t("library.webdavImportDownloadingButton", {
+                        defaultValue: "下载中 {{percent}}%",
+                        percent: downloadingPct ?? 0,
                       })
-                    : t("library.webdavImportImportSelected", "导入所选")}
+                    : importState.phase === "importing"
+                      ? t("library.webdavImportImportingButton", "导入中...")
+                      : selectedCount > 0
+                        ? t("library.webdavImportImportSelectedCount", {
+                            count: selectedCount,
+                          })
+                        : t("library.webdavImportImportSelected", "导入所选")}
                 </Text>
               </TouchableOpacity>
             </View>
