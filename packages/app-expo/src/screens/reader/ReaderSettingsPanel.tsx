@@ -40,6 +40,7 @@ export function ReaderSettingsPanel({ visible, readSettings, bookId, onClose, on
     pageMargin: settingPageMargin,
     viewMode: settingViewMode,
     volumeButtonsPageTurn,
+    verticalTapPageTurn,
     smoothReading,
     showTopTitleProgress,
     showBottomTimeBattery,
@@ -261,6 +262,21 @@ export function ReaderSettingsPanel({ visible, readSettings, bookId, onClose, on
                 </Text>
               </TouchableOpacity>
             </View>
+          </View>
+          {/* Vertical tap page turn: top = previous, bottom = next, center = menu */}
+          <View style={s.settingRow}>
+            <View style={s.settingLabelBlock}>
+              <Text style={s.settingLabel}>{t("settings.verticalTapPageTurn")}</Text>
+              <Text style={s.settingHint}>{t("settings.verticalTapPageTurnDesc")}</Text>
+            </View>
+            <TouchableOpacity
+              style={[s.settingToggleBtn, !!verticalTapPageTurn && s.settingToggleBtnActive]}
+              onPress={() => onUpdateSetting("verticalTapPageTurn", !verticalTapPageTurn)}
+            >
+              <Text style={[s.settingToggleText, !!verticalTapPageTurn && s.settingToggleTextActive]}>
+                {verticalTapPageTurn ? t("settings.enabled") : t("settings.disabled")}
+              </Text>
+            </TouchableOpacity>
           </View>
           {/* Smooth reading: animated page turns + scroll inertia */}
           <View style={s.settingRow}>

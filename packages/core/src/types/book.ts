@@ -106,6 +106,13 @@ export interface ReadSettings extends ViewSettings {
    */
   smoothReading?: boolean;
   /**
+   * When true, reader taps are split vertically: the upper area turns to the
+   * previous page, the lower area turns to the next page, and the center area
+   * toggles the menu. Default false keeps the horizontal left/center/right
+   * zones. Optional so existing persisted settings deserialize cleanly.
+   */
+  verticalTapPageTurn?: boolean;
+  /**
    * Mobile-only opt-in: when true, the reader scales fontSize by the OS
    * accessibility font scale (PixelRatio.getFontScale()) before rendering.
    * Default false so existing users see no behavior change. Optional so

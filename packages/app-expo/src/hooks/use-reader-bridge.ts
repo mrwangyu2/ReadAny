@@ -58,6 +58,8 @@ export interface ReaderInitialSettings {
   paginatedLayout?: "single" | "double";
   /** Smooth reading: foliate `animated` page-turn + `scroll-inertia` physics */
   smoothReading?: boolean;
+  /** Top/bottom tap zones turn pages; center zone toggles the menu */
+  verticalTapPageTurn?: boolean;
 }
 
 function withJustifiedTextSetting(settings: ReaderInitialSettings = {}): ReaderInitialSettings {
@@ -290,6 +292,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
       customFontFaceCSS?: string;
       customFontFamily?: string;
       smoothReading?: boolean;
+      verticalTapPageTurn?: boolean;
     }) => {
       const msg = JSON.stringify({
         type: "applySettings",

@@ -74,6 +74,8 @@
     "showBottomTimeBattery": "底部時間與電量",
     "volumeButtonsPageTurn": "音量鍵翻頁",
     "volumeButtonsPageTurnDesc": "開啟後閱讀時音量鍵用於上下翻頁",
+    "verticalTapPageTurn": "上下點擊翻頁",
+    "verticalTapPageTurnDesc": "開啟後點擊螢幕上方區域返回上一頁，下方區域翻到下一頁，中間區域顯示或隱藏選單",
     "smoothReading": "平滑閱讀",
     "smoothReadingDesc": "開啟翻頁過渡動畫與滾動慣性，關閉可提升低效能裝置流暢度",
     "followSystemFontScale": "跟隨系統字型大小",

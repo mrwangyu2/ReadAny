@@ -85,7 +85,9 @@ async function buildReader() {
       stdin: {
         contents: `
           import { installReadAnyJustifiedText } from "${CORE_READER.replace(/\\/g, "/")}/justified-text";
+          import { resolvePageTapZone } from "${CORE_READER.replace(/\\/g, "/")}/tap-zones";
           installReadAnyJustifiedText(globalThis);
+          globalThis.ReadAnyTapZones = { resolvePageTapZone };
         `,
         resolveDir: path.resolve(__dirname, "../../core/src/reader"),
         sourcefile: "justified-text-entry.ts",

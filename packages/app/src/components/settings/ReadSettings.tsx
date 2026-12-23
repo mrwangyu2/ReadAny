@@ -77,6 +77,20 @@ export function ReadSettingsPanel() {
             </Select>
           </div>
 
+          {/* Vertical tap page turn */}
+          <div className="flex items-center justify-between">
+            <div>
+              <span className="text-sm text-foreground">{t("settings.verticalTapPageTurn")}</span>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {t("settings.verticalTapPageTurnDesc")}
+              </p>
+            </div>
+            <Switch
+              checked={readSettings.verticalTapPageTurn === true}
+              onCheckedChange={(checked) => updateReadSettings({ verticalTapPageTurn: checked })}
+            />
+          </div>
+
           {/* Font */}
           <div className="flex items-center justify-between">
             <span className="text-sm text-foreground">{t("settings.fontTheme")}</span>

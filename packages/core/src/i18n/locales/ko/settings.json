@@ -74,6 +74,8 @@
     "showBottomTimeBattery": "하단 시간 및 배터리",
     "volumeButtonsPageTurn": "볼륨 버튼으로 페이지 넘기기",
     "volumeButtonsPageTurnDesc": "독서 중 볼륨 버튼으로 페이지를 넘깁니다",
+    "verticalTapPageTurn": "위아래 탭으로 페이지 넘기기",
+    "verticalTapPageTurnDesc": "화면 위쪽은 이전 페이지, 아래쪽은 다음 페이지, 가운데는 메뉴를 표시합니다",
     "smoothReading": "부드러운 읽기",
     "smoothReadingDesc": "페이지 넘김 전환 애니메이션과 스크롤 관성을 켭니다. 저사양 기기에서는 끄면 더 부드럽습니다",
     "followSystemFontScale": "시스템 글꼴 크기 따르기",

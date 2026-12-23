@@ -57,6 +57,7 @@ const defaultReadSettings: ReadSettings = {
   showTopTitleProgress: true,
   showBottomTimeBattery: true,
   volumeButtonsPageTurn: false,
+  verticalTapPageTurn: false,
   smoothReading: false,
   defaultHighlightColor: "yellow",
   followSystemFontScale: false,

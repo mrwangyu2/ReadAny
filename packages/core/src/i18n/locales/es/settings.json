@@ -74,6 +74,8 @@
     "showBottomTimeBattery": "Hora y batería inferior",
     "volumeButtonsPageTurn": "Botones de volumen cambian página",
     "volumeButtonsPageTurnDesc": "Durante la lectura, los botones de volumen pasan página",
+    "verticalTapPageTurn": "Cambiar página tocando arriba/abajo",
+    "verticalTapPageTurnDesc": "Toca la zona superior para la página anterior, la inferior para la siguiente y el centro para mostrar el menú",
     "smoothReading": "Lectura fluida",
     "smoothReadingDesc": "Activa la animación de transición de página y la inercia de desplazamiento. Desactívelo para mejor rendimiento en dispositivos básicos",
     "followSystemFontScale": "Seguir escala de fuente del sistema",

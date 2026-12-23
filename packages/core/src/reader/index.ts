@@ -34,6 +34,16 @@ export {
   sortAnnotationsByPosition,
 } from "./annotation-order";
 
+// Reader tap zones (shared by desktop viewer and mobile reader WebView)
+export {
+  HORIZONTAL_CENTER_END,
+  HORIZONTAL_CENTER_START,
+  resolvePageTapZone,
+  VERTICAL_CENTER_END,
+  VERTICAL_CENTER_START,
+} from "./tap-zones";
+export type { PageTapZone, PageTapZoneOptions } from "./tap-zones";
+
 // Justified body text (shared by desktop viewer and mobile reader WebView)
 export {
   applyJustifiedText,

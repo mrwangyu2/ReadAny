@@ -74,6 +74,8 @@
     "showBottomTimeBattery": "下部時刻＆バッテリー表示",
     "volumeButtonsPageTurn": "音量ボタンでページ送り",
     "volumeButtonsPageTurnDesc": "読書中は音量ボタンでページ送りします",
+    "verticalTapPageTurn": "上下タップでページ送り",
+    "verticalTapPageTurnDesc": "画面上部で前のページ、下部で次のページ、中央でメニューを表示します",
     "smoothReading": "スムーズリーディング",
     "smoothReadingDesc": "ページめくりアニメーションとスクロール慣性を有効化。低スペック端末ではオフにすると快適です",
     "followSystemFontScale": "システムフォントサイズに従う",

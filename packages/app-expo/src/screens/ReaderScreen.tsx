@@ -596,6 +596,7 @@ export function ReaderScreen({ route, navigation }: Props) {
         viewMode: settings.viewMode,
         paginatedLayout: settings.paginatedLayout,
         smoothReading: settings.smoothReading === true,
+        verticalTapPageTurn: settings.verticalTapPageTurn === true,
         customFontFaceCSS: fontCSS,
         customFontFamily: fontFamily ?? "",
       });
@@ -1146,6 +1147,7 @@ export function ReaderScreen({ route, navigation }: Props) {
             viewMode: readSettings.viewMode,
             paginatedLayout: readSettings.paginatedLayout,
             smoothReading: readSettings.smoothReading === true,
+            verticalTapPageTurn: readSettings.verticalTapPageTurn === true,
           },
         });
 

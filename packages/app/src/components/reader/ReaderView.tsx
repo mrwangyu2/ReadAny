@@ -31,6 +31,7 @@ import { useReaderStore } from "@/stores/reader-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useTTSStore } from "@/stores/tts-store";
 import { useChapterTranslation } from "@readany/core/hooks";
+import { resolvePageTapZone } from "@readany/core/reader";
 import { getPlatformService } from "@readany/core/services";
 import { getCSSFontFace, useFontStore, useReadingSessionStore } from "@readany/core/stores";
 import { useRubyStore } from "@readany/core/stores/ruby-store";
@@ -223,6 +224,7 @@ function useAutoHideControls(
   isDoublePage = false,
   isScrollMode = false,
   isFixedLayout = false,
+  verticalTapPageTurn = false,
 ) {
   const [isVisible, setIsVisible] = useState(true);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -255,15 +257,23 @@ function useAutoHideControls(
         if (data?.type !== "iframe-single-click" && data?.type !== "viewer-single-click") return;
         if (data.bookKey !== bookKey) return;
 
-        const viewWidth = containerRef.current.getBoundingClientRect().width;
+        const rect = containerRef.current.getBoundingClientRect();
+        const viewWidth = rect.width;
+        const viewHeight = rect.height;
 
-        // Use xFraction from iframe (accounts for CSS columns scroll offset).
-        // For viewer-single-click (outside iframe), compute from clientX / viewWidth.
+        // Use xFraction/yFraction from iframe (accounts for CSS columns scroll offset).
+        // For viewer-single-click (outside iframe), compute from client coords / view size.
         let fraction: number;
         if (typeof data.xFraction === "number" && data.xFraction >= 0 && data.xFraction <= 1) {
           fraction = data.xFraction;
         } else {
-          fraction = Number(data.clientX ?? 0) / viewWidth;
+          fraction = viewWidth > 0 ? (Number(data.clientX ?? 0) - rect.left) / viewWidth : 0.5;
+        }
+        let yFraction: number;
+        if (typeof data.yFraction === "number" && data.yFraction >= 0 && data.yFraction <= 1) {
+          yFraction = data.yFraction;
+        } else {
+          yFraction = viewHeight > 0 ? (Number(data.clientY ?? 0) - rect.top) / viewHeight : 0.5;
         }
 
         // Double-page: left 33% = prev, right 33% = next, middle 34% = toggle
@@ -271,6 +281,12 @@ function useAutoHideControls(
         const leftNavEnd = isDoublePage ? 0.33 : 0.4;
         const rightNavStart = isDoublePage ? 0.67 : 0.6;
         const source = data.type === "iframe-single-click" ? "iframe" : "shell";
+        const tapZone = resolvePageTapZone(fraction, yFraction, {
+          vertical: verticalTapPageTurn,
+          scrollMode: isScrollMode,
+          horizontalCenterStart: leftNavEnd,
+          horizontalCenterEnd: rightNavStart,
+        });
 
         const toggleControls = () => {
           console.log("[ReaderTap][reader:action]", {
@@ -278,8 +294,10 @@ function useAutoHideControls(
             source,
             action: "toggle-controls",
             fraction,
+            yFraction,
             isDoublePage,
             isScrollMode,
+            verticalTapPageTurn,
             leftNavEnd,
             rightNavStart,
           });
@@ -298,51 +316,48 @@ function useAutoHideControls(
           source,
           rawType: data.type,
           clientX: data.clientX,
+          clientY: data.clientY,
           xFraction: data.xFraction,
+          yFraction: data.yFraction,
           computedFraction: fraction,
+          computedYFraction: yFraction,
           viewWidth,
+          viewHeight,
           isDoublePage,
           isScrollMode,
           isFixedLayout,
+          verticalTapPageTurn,
           leftNavEnd,
           rightNavStart,
+          tapZone,
         });
 
-        if (isScrollMode) {
+        if (tapZone === "menu") {
+          // Center zone: toggle toolbar (scroll mode only responds here)
           toggleControls();
           return;
         }
 
-        if (fraction > leftNavEnd && fraction < rightNavStart) {
-          // Middle zone: toggle toolbar
-          toggleControls();
-          return;
-        }
+        if (tapZone === "none") return;
 
         clearTimer();
         setIsVisible(false);
 
-        if (fraction <= leftNavEnd) {
-          console.log("[ReaderTap][reader:action]", {
-            bookKey,
-            source,
-            action: "prev",
-            fraction,
-            isDoublePage,
-            leftNavEnd,
-            rightNavStart,
-          });
+        console.log("[ReaderTap][reader:action]", {
+          bookKey,
+          source,
+          action: tapZone,
+          fraction,
+          yFraction,
+          isDoublePage,
+          isScrollMode,
+          verticalTapPageTurn,
+          leftNavEnd,
+          rightNavStart,
+        });
+        if (tapZone === "prev") {
           onPrev?.();
         } else {
-          console.log("[ReaderTap][reader:action]", {
-            bookKey,
-            source,
-            action: "next",
-            fraction,
-            isDoublePage,
-            leftNavEnd,
-            rightNavStart,
-          });
           onNext?.();
         }
       })();
@@ -360,6 +375,7 @@ function useAutoHideControls(
     isDoublePage,
     isScrollMode,
     isFixedLayout,
+    verticalTapPageTurn,
   ]);
 
   // Mouse enter/leave handlers for toolbar area
@@ -956,6 +972,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     (viewSettings.paginatedLayout ?? "double") === "double",
     viewSettings.viewMode === "scroll",
     isFixedLayout,
+    viewSettings.verticalTapPageTurn === true,
   );
   const isDoublePage = (viewSettings.paginatedLayout ?? "double") === "double";
   const fixedLayoutZoom = normalizeFixedLayoutZoom(viewSettings.fixedLayoutZoom ?? 1);
@@ -2910,18 +2927,35 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
             {/* Click zone indicators — visible only during reader tour (driver.js highlights them) */}
             <div
               id="reader-zone-prev"
-              className="pointer-events-none absolute left-0 top-0 bottom-0 z-[100]"
-              style={{ width: isDoublePage ? "33%" : "40%" }}
+              className="pointer-events-none absolute z-[100]"
+              style={
+                viewSettings.verticalTapPageTurn
+                  ? { left: 0, right: 0, top: 0, height: "40%" }
+                  : { left: 0, top: 0, bottom: 0, width: isDoublePage ? "33%" : "40%" }
+              }
             />
             <div
               id="reader-zone-toolbar"
-              className="pointer-events-none absolute top-0 bottom-0 z-[100]"
-              style={{ left: isDoublePage ? "33%" : "40%", width: isDoublePage ? "34%" : "20%" }}
+              className="pointer-events-none absolute z-[100]"
+              style={
+                viewSettings.verticalTapPageTurn
+                  ? { left: 0, right: 0, top: "40%", height: "20%" }
+                  : {
+                      top: 0,
+                      bottom: 0,
+                      left: isDoublePage ? "33%" : "40%",
+                      width: isDoublePage ? "34%" : "20%",
+                    }
+              }
             />
             <div
               id="reader-zone-next"
-              className="pointer-events-none absolute right-0 top-0 bottom-0 z-[100]"
-              style={{ width: isDoublePage ? "33%" : "40%" }}
+              className="pointer-events-none absolute z-[100]"
+              style={
+                viewSettings.verticalTapPageTurn
+                  ? { left: 0, right: 0, bottom: 0, height: "40%" }
+                  : { right: 0, top: 0, bottom: 0, width: isDoublePage ? "33%" : "40%" }
+              }
             />
             {bookDoc ? (
               <FoliateViewer

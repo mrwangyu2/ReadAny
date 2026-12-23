@@ -468,27 +468,43 @@ function pickPaginatedVisibleRange(
   return legacyRange ?? rendererRange ?? fallbackRange ?? candidates[0];
 }
 
-function getIframeClickMetrics(doc: Document, container: HTMLElement | null, clientX: number) {
+function getIframeClickMetrics(
+  doc: Document,
+  container: HTMLElement | null,
+  clientX: number,
+  clientY: number,
+) {
   const iframe = doc.defaultView?.frameElement as HTMLIFrameElement | null;
   if (!iframe || !container) return null;
 
   const iframeRect = iframe.getBoundingClientRect();
   const containerRect = container.getBoundingClientRect();
+  if (containerRect.width <= 0 || containerRect.height <= 0) return null;
+
   const scaleX = iframe.clientWidth > 0 ? iframeRect.width / iframe.clientWidth : 1;
+  const scaleY = iframe.clientHeight > 0 ? iframeRect.height / iframe.clientHeight : 1;
   const x = iframeRect.left + clientX * scaleX - containerRect.left;
-  if (containerRect.width <= 0) return null;
+  const y = iframeRect.top + clientY * scaleY - containerRect.top;
   return {
     fraction: Math.max(0, Math.min(1, x / containerRect.width)),
+    yFraction: Math.max(0, Math.min(1, y / containerRect.height)),
     x,
+    y,
     scaleX,
+    scaleY,
     iframeClientWidth: iframe.clientWidth,
+    iframeClientHeight: iframe.clientHeight,
     iframeRect: {
       left: iframeRect.left,
+      top: iframeRect.top,
       width: iframeRect.width,
+      height: iframeRect.height,
     },
     containerRect: {
       left: containerRect.left,
+      top: containerRect.top,
       width: containerRect.width,
+      height: containerRect.height,
     },
   };
 }
@@ -2572,8 +2588,9 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           const renderer = view?.renderer;
           const pageWidth = renderer?.size || 0;
           const scrollStart = renderer?.start || 0;
-          const clickMetrics = getIframeClickMetrics(doc, containerRef.current, clientX);
+          const clickMetrics = getIframeClickMetrics(doc, containerRef.current, clientX, clientY);
           const xFraction = clickMetrics?.fraction ?? null;
+          const yFraction = clickMetrics?.yFraction ?? null;
 
           console.log("[ReaderTap][iframe:pointerup]", {
             bookKey,
@@ -2587,6 +2604,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             rendererPages: renderer?.pages,
             rendererScrolled: !!renderer?.scrolled,
             xFraction,
+            yFraction,
             clickMetrics,
           });
 
@@ -2624,6 +2642,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
                   clientX,
                   clientY,
                   xFraction,
+                  yFraction,
                 });
                 window.postMessage(
                   {
@@ -2634,6 +2653,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
                     screenX,
                     screenY,
                     ...(typeof xFraction === "number" ? { xFraction } : {}),
+                    ...(typeof yFraction === "number" ? { yFraction } : {}),
                   },
                   "*",
                 );
@@ -3082,13 +3102,18 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         setFootnotePreview(null);
 
         const rect = container.getBoundingClientRect();
+        const xFraction = rect.width > 0 ? (event.clientX - rect.left) / rect.width : null;
+        const yFraction = rect.height > 0 ? (event.clientY - rect.top) / rect.height : null;
         console.log("[ReaderTap][shell:post]", {
           bookKey,
           clientX: event.clientX,
           clientY: event.clientY,
           containerLeft: rect.left,
+          containerTop: rect.top,
           containerWidth: rect.width,
-          xFraction: rect.width > 0 ? (event.clientX - rect.left) / rect.width : null,
+          containerHeight: rect.height,
+          xFraction,
+          yFraction,
         });
         window.postMessage(
           {
@@ -3098,6 +3123,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             clientY: event.clientY,
             screenX: event.screenX,
             screenY: event.screenY,
+            ...(typeof xFraction === "number" ? { xFraction } : {}),
+            ...(typeof yFraction === "number" ? { yFraction } : {}),
           },
           "*",
         );

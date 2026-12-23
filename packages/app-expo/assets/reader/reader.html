@@ -332,8 +332,33 @@ ${rules.map((rule) => `  ${rule}`).join("\n")}
     };
   }
 
+  // ../core/src/reader/tap-zones.ts
+  var HORIZONTAL_CENTER_START = 0.375;
+  var HORIZONTAL_CENTER_END = 0.625;
+  var VERTICAL_CENTER_START = 0.4;
+  var VERTICAL_CENTER_END = 0.6;
+  function clampFraction(value) {
+    if (!Number.isFinite(value)) return 0.5;
+    return Math.min(1, Math.max(0, value));
+  }
+  function resolvePageTapZone(xFraction, yFraction, options = {}) {
+    const x = clampFraction(xFraction);
+    const y = clampFraction(yFraction);
+    if (options.vertical) {
+      if (y >= VERTICAL_CENTER_START && y <= VERTICAL_CENTER_END) return "menu";
+      if (options.scrollMode) return "none";
+      return y < VERTICAL_CENTER_START ? "prev" : "next";
+    }
+    const centerStart = clampFraction(options.horizontalCenterStart ?? HORIZONTAL_CENTER_START);
+    const centerEnd = clampFraction(options.horizontalCenterEnd ?? HORIZONTAL_CENTER_END);
+    if (x >= centerStart && x <= centerEnd) return "menu";
+    if (options.scrollMode) return "none";
+    return x < centerStart ? "prev" : "next";
+  }
+
   // ../core/src/reader/justified-text-entry.ts
   installReadAnyJustifiedText(globalThis);
+  globalThis.ReadAnyTapZones = { resolvePageTapZone };
 })();
 
 </script>
@@ -384,6 +409,7 @@ ${rules.map((rule) => `  ${rule}`).join("\n")}
     let currentCustomFontFamily = '';
     let currentUseBookFonts = true;
     let currentSmoothReading = false;
+    let currentVerticalTapPageTurn = false;
     let tapNavigationInFlight = false;
     let tapNavigationResetTimer = null;
     let readerElement = null;
@@ -2018,6 +2044,9 @@ ${rules.map((rule) => `  ${rule}`).join("\n")}
         currentSmoothReading = settings.smoothReading === true;
         syncSmoothReadingAttribute(renderer);
       }
+      if (settings.verticalTapPageTurn !== undefined) {
+        currentVerticalTapPageTurn = settings.verticalTapPageTurn === true;
+      }
       // PDF pages are fixed-layout canvases. Reader font, line-height, custom
       // font and paragraph-spacing rules would move the transparent text layer
       // away from the canvas and render a second, misaligned copy of the text.
@@ -2871,38 +2900,49 @@ html, body {
         if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
 
         let viewW;
-        try { viewW = window.top.innerWidth || window.innerWidth; } catch { viewW = window.innerWidth; }
+        let viewH;
+        try {
+          viewW = window.top.innerWidth || window.innerWidth;
+          viewH = window.top.innerHeight || window.innerHeight;
+        } catch {
+          viewW = window.innerWidth;
+          viewH = window.innerHeight;
+        }
         const iframe = doc.defaultView && doc.defaultView.frameElement;
-        const iframeLeft = iframe ? iframe.getBoundingClientRect().left : 0;
+        const iframeRect = iframe ? iframe.getBoundingClientRect() : null;
+        const iframeLeft = iframeRect ? iframeRect.left : 0;
+        const iframeTop = iframeRect ? iframeRect.top : 0;
         const viewportX = e.changedTouches[0].clientX + iframeLeft;
+        const viewportY = e.changedTouches[0].clientY + iframeTop;
         const normalizedX = ((viewportX % viewW) + viewW) % viewW;
+        const normalizedY = Math.max(0, Math.min(viewH, viewportY));
         e.preventDefault();
         e.stopPropagation();
 
-        const centerStart = viewW * 0.375;
-        const centerEnd = viewW * 0.625;
+        const tapZone = globalThis.ReadAnyTapZones.resolvePageTapZone(
+          normalizedX / viewW,
+          normalizedY / viewH,
+          {
+            vertical: currentVerticalTapPageTurn,
+            scrollMode: currentViewMode === 'scroll',
+          },
+        );
 
-        if (normalizedX >= centerStart && normalizedX <= centerEnd) {
-          e.preventDefault();
-          e.stopPropagation();
+        if (tapZone === 'menu') {
           postToRN('tap', {});
           return;
         }
 
-        // In scroll mode, only toggle toolbar (center tap) — no page navigation
-        if (currentViewMode === 'scroll') {
-          postToRN('tap', {});
-          return;
-        }
+        // Scroll mode has no page navigation; only the center menu zone acts.
+        if (tapZone === 'none') return;
 
         armTapNavigationLock();
-        e.preventDefault();
-        e.stopPropagation();
+        if (!view) return;
 
-        if (normalizedX < centerStart) {
-          if (view) goPrevByMode(undefined, 'tap:left');
+        if (tapZone === 'prev') {
+          goPrevByMode(undefined, currentVerticalTapPageTurn ? 'tap:top' : 'tap:left');
         } else {
-          if (view) goNextByMode(undefined, 'tap:right');
+          goNextByMode(undefined, currentVerticalTapPageTurn ? 'tap:bottom' : 'tap:right');
         }
       }, { passive: false, capture: true });
     }
