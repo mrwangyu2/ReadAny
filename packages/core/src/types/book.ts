@@ -113,6 +113,14 @@ export interface ReadSettings extends ViewSettings {
    */
   verticalTapPageTurn?: boolean;
   /**
+   * Mobile-only opt-in: book content fills the screen from top to bottom
+   * (including behind the top/bottom safe areas) while the chapter/page and
+   * time/battery info bars float over the content with a translucent pill
+   * background. Default false keeps the current reserved info-bar layout.
+   * Optional so existing persisted settings deserialize cleanly.
+   */
+  fullScreenContent?: boolean;
+  /**
    * Mobile-only opt-in: when true, the reader scales fontSize by the OS
    * accessibility font scale (PixelRatio.getFontScale()) before rendering.
    * Default false so existing users see no behavior change. Optional so

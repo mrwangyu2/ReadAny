@@ -1,3 +1,4 @@
+import { getInitialReaderResumeTarget } from "@/lib/reader/reader-resume";
 import { OnboardingNavigator } from "@/components/onboarding/OnboardingNavigator";
 import { MissingBookPrompt } from "@/components/shared/MissingBookPrompt";
 import BadgesScreen from "@/screens/BadgesScreen";
@@ -58,9 +59,18 @@ export function RootNavigator() {
 
   if (!_hasHydrated) return null;
 
+  // On a cold start after closing the app from the reader, mount the Reader
+  // directly so the library never flashes (and the last CFI is restored).
+  const initialResumeTarget = showOnboarding ? null : getInitialReaderResumeTarget();
+  const initialRouteName = showOnboarding
+    ? "Onboarding"
+    : initialResumeTarget
+      ? "Reader"
+      : "Tabs";
+
   return (
     <>
-      <Stack.Navigator screenOptions={{ headerShown: false }}>
+      <Stack.Navigator initialRouteName={initialRouteName} screenOptions={{ headerShown: false }}>
         {showOnboarding ? (
           <Stack.Screen name="Onboarding" component={OnboardingNavigator} />
         ) : (
@@ -69,6 +79,7 @@ export function RootNavigator() {
             <Stack.Screen
               name="Reader"
               component={ReaderScreen}
+              initialParams={initialResumeTarget ?? undefined}
               options={{ animation: "slide_from_right" }}
             />
             <Stack.Screen

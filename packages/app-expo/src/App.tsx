@@ -108,6 +108,41 @@ export default function App() {
         console.log("[App] bootstrap: init database");
         await initDatabase();
 
+        console.log("[App] bootstrap: load library");
+        await useLibraryStore.getState().loadBooks();
+
+        console.log("[App] bootstrap: resolve reader resume target");
+        const {
+          getCachedReaderResumeState,
+          loadReaderResumeState,
+          resolveReaderResumeTarget,
+          setInitialReaderResumeTarget,
+        } = await import("@/lib/reader/reader-resume");
+        await loadReaderResumeState();
+        let resumeTarget = resolveReaderResumeTarget(
+          getCachedReaderResumeState(),
+          useLibraryStore.getState().books,
+        );
+        if (resumeTarget) {
+          const resumeBook = useLibraryStore
+            .getState()
+            .books.find((candidate) => candidate.id === resumeTarget?.bookId);
+          const resumePath = resumeBook?.filePath || "";
+          if (!resumePath) {
+            resumeTarget = null;
+          } else {
+            const resolvedResumePath =
+              /^(\/|file:\/\/|content:\/\/|ph:\/\/|asset:\/\/|https?:\/\/)/i.test(resumePath)
+                ? resumePath
+                : await platform.joinPath(await platform.getAppDataDir(), resumePath);
+            const resumeFileExists = await platform
+              .exists(resolvedResumePath)
+              .catch(() => false);
+            if (!resumeFileExists) resumeTarget = null;
+          }
+        }
+        setInitialReaderResumeTarget(resumeTarget);
+
         console.log("[App] bootstrap: wait i18nReady");
         await i18nReady;
         console.log("[App] i18n initialized successfully");

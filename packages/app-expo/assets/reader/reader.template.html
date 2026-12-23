@@ -327,6 +327,7 @@
 
       if (view.isFixedLayout) {
         renderer.removeAttribute('no-continuous-scroll');
+        syncSmoothReadingAttribute(renderer);
         return;
       }
 
@@ -334,6 +335,7 @@
         renderer.removeAttribute('no-continuous-scroll');
         renderer.setAttribute('flow', 'scrolled');
         renderer.setAttribute('max-inline-size', '9999px');
+        syncSmoothReadingAttribute(renderer);
         return;
       }
 
@@ -345,19 +347,22 @@
         renderer.removeAttribute('no-continuous-scroll');
         renderer.removeAttribute('flow');
       }
+      syncSmoothReadingAttribute(renderer);
     }
 
-    // Smooth reading ("平滑阅读"): one toggle drives both the foliate
-    // `animated` page-turn transition and the `scroll-inertia` finger-flick
-    // physics. The attributes are inert until the renderer handles them, so
-    // this is safe to toggle at any time (load, viewMode change, or live).
+    // Smooth reading ("平滑阅读") drives the foliate `animated` page-turn
+    // transition; scroll mode always keeps finger-flick inertia enabled so
+    // touch scrolling stays fluid even when the animation toggle is off.
     function syncSmoothReadingAttribute(renderer) {
       if (!renderer) return;
       if (currentSmoothReading) {
         renderer.setAttribute('animated', '');
-        renderer.setAttribute('scroll-inertia', '');
       } else {
         renderer.removeAttribute('animated');
+      }
+      if (currentSmoothReading || currentViewMode === 'scroll') {
+        renderer.setAttribute('scroll-inertia', '');
+      } else {
         renderer.removeAttribute('scroll-inertia');
       }
     }
@@ -2598,9 +2603,47 @@ html, body {
 
       const MAX_TAP_MS = 250;
       const MOVE_THRESHOLD = 12;
+      const CENTER_MENU_LONG_PRESS_MS = 500;
       let tapState = null;
+      let centerMenuTimer = null;
+
+      const clearCenterMenuTimer = () => {
+        if (centerMenuTimer) {
+          clearTimeout(centerMenuTimer);
+          centerMenuTimer = null;
+        }
+      };
+
+      const resolveTapZoneAt = (clientX, clientY) => {
+        let viewW;
+        let viewH;
+        try {
+          viewW = window.top.innerWidth || window.innerWidth;
+          viewH = window.top.innerHeight || window.innerHeight;
+        } catch {
+          viewW = window.innerWidth;
+          viewH = window.innerHeight;
+        }
+        const iframe = doc.defaultView && doc.defaultView.frameElement;
+        const iframeRect = iframe ? iframe.getBoundingClientRect() : null;
+        const iframeLeft = iframeRect ? iframeRect.left : 0;
+        const iframeTop = iframeRect ? iframeRect.top : 0;
+        const viewportX = clientX + iframeLeft;
+        const viewportY = clientY + iframeTop;
+        const normalizedX = ((viewportX % viewW) + viewW) % viewW;
+        const normalizedY = Math.max(0, Math.min(viewH, viewportY));
+        return globalThis.ReadAnyTapZones.resolvePageTapZone(
+          normalizedX / viewW,
+          normalizedY / viewH,
+          {
+            vertical: currentVerticalTapPageTurn,
+            scrollMode: currentViewMode === 'scroll',
+          },
+        );
+      };
 
       doc.addEventListener('touchstart', (e) => {
+        clearCenterMenuTimer();
         if (bookmarkPullGestureActive) {
           tapState = null;
           return;
@@ -2616,25 +2659,49 @@ html, body {
         const touch = e.touches[0];
         const hitNote = isPointInNoteRange(doc, touch.clientX, touch.clientY);
         const hitAnnotation = hitNote || isPointInAnnotationRange(doc, touch.clientX, touch.clientY);
+        const target = e.target || null;
+        const interactiveTarget = target && target.closest
+          ? target.closest('a[href], audio, video, button, input, select, textarea')
+          : null;
+        const startsInMenuZone = resolveTapZoneAt(touch.clientX, touch.clientY) === 'menu';
         tapState = {
           startedAt: Date.now(),
           startX: touch.clientX,
           startY: touch.clientY,
           moved: false,
+          longPressHandled: false,
           target: e.target,
           noteRangeHit: !!hitNote,
           annotationRangeHit: hitAnnotation,
         };
         if (hitAnnotation) armNoteTapGuard(doc);
+        if (
+          startsInMenuZone &&
+          !hitNote &&
+          !(interactiveTarget && !isImageOnlyAnchor(interactiveTarget))
+        ) {
+          centerMenuTimer = setTimeout(() => {
+            centerMenuTimer = null;
+            const activeState = tapState;
+            if (!activeState || activeState.moved) return;
+            if (Date.now() - activeState.startedAt < CENTER_MENU_LONG_PRESS_MS) return;
+            if (bookmarkPullGestureActive || tapNavigationInFlight) return;
+            // Android native long-press can start a text selection while the
+            // finger stays down; clear it so the reader menu opens cleanly.
+            try {
+              const sel = doc.getSelection();
+              if (sel && !sel.isCollapsed) sel.removeAllRanges();
+            } catch {}
+            activeState.longPressHandled = true;
+            postToRN('tap', { source: 'center-longpress' });
+          }, CENTER_MENU_LONG_PRESS_MS);
+        }
       }, { passive: true });
 
       doc.addEventListener('touchmove', (e) => {
         if (!tapState || e.touches.length !== 1) return;
         if (bookmarkPullGestureActive) {
-          tapState = null;
-          return;
-        }
-        if (doc.__readany_selection_interaction) {
+          clearCenterMenuTimer();
           tapState = null;
           return;
         }
@@ -2644,30 +2711,36 @@ html, body {
           Math.abs(touch.clientY - tapState.startY) > MOVE_THRESHOLD
         ) {
           tapState.moved = true;
+          clearCenterMenuTimer();
         }
       }, { passive: true });
 
       doc.addEventListener('touchcancel', () => {
+        clearCenterMenuTimer();
         tapState = null;
       }, { passive: true });
 
       doc.addEventListener('touchend', (e) => {
+        clearCenterMenuTimer();
+        const state = tapState;
+        tapState = null;
+        if (state && state.longPressHandled) {
+          // Consume the trailing click/selection from the long press.
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         if (doc.__readany_selection_tap_guard_until > Date.now() && !doc.__readany_selection_tap_guard_consumed) {
           doc.__readany_selection_tap_guard_consumed = true;
-          tapState = null;
           return;
         }
         if (bookmarkPullGestureActive || tapNavigationInFlight) {
-          tapState = null;
           return;
         }
         if (doc.__readany_selection_interaction) {
-          tapState = null;
           return;
         }
 
-        const state = tapState;
-        tapState = null;
         if (!state || state.moved || e.changedTouches.length !== 1) return;
         if (Date.now() - state.startedAt > MAX_TAP_MS) return;
         const touch = e.changedTouches[0];
@@ -2699,37 +2772,16 @@ html, body {
         const sel = doc.getSelection();
         if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
 
-        let viewW;
-        let viewH;
-        try {
-          viewW = window.top.innerWidth || window.innerWidth;
-          viewH = window.top.innerHeight || window.innerHeight;
-        } catch {
-          viewW = window.innerWidth;
-          viewH = window.innerHeight;
-        }
-        const iframe = doc.defaultView && doc.defaultView.frameElement;
-        const iframeRect = iframe ? iframe.getBoundingClientRect() : null;
-        const iframeLeft = iframeRect ? iframeRect.left : 0;
-        const iframeTop = iframeRect ? iframeRect.top : 0;
-        const viewportX = e.changedTouches[0].clientX + iframeLeft;
-        const viewportY = e.changedTouches[0].clientY + iframeTop;
-        const normalizedX = ((viewportX % viewW) + viewW) % viewW;
-        const normalizedY = Math.max(0, Math.min(viewH, viewportY));
         e.preventDefault();
         e.stopPropagation();
 
-        const tapZone = globalThis.ReadAnyTapZones.resolvePageTapZone(
-          normalizedX / viewW,
-          normalizedY / viewH,
-          {
-            vertical: currentVerticalTapPageTurn,
-            scrollMode: currentViewMode === 'scroll',
-          },
+        const tapZone = resolveTapZoneAt(
+          e.changedTouches[0].clientX,
+          e.changedTouches[0].clientY,
         );
 
         if (tapZone === 'menu') {
-          postToRN('tap', {});
+          // Center menu is opened by long-pressing the center zone (touchstart timer).
           return;
         }
 

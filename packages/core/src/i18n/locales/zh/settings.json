@@ -72,6 +72,8 @@
     "paragraphSpacing": "段落间距",
     "showTopTitleProgress": "顶部标题与进度",
     "showBottomTimeBattery": "底部时间与电量",
+    "fullScreenContent": "内容占满全屏",
+    "fullScreenContentDesc": "书籍内容在顶部和底部占满屏幕，页码、时间和电量以浮层显示在内容上方",
     "volumeButtonsPageTurn": "音量键翻页",
     "volumeButtonsPageTurnDesc": "开启后阅读时音量键用于上下翻页",
     "verticalTapPageTurn": "上下点击翻页",

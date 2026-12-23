@@ -72,6 +72,8 @@
     "paragraphSpacing": "Paragraph Spacing",
     "showTopTitleProgress": "Top Title & Progress",
     "showBottomTimeBattery": "Bottom Time & Battery",
+    "fullScreenContent": "Full-Screen Content",
+    "fullScreenContentDesc": "Book content fills the top and bottom of the screen; page number, time, and battery float over the content",
     "volumeButtonsPageTurn": "Volume Buttons Turn Pages",
     "volumeButtonsPageTurnDesc": "While reading, volume keys turn pages",
     "verticalTapPageTurn": "Vertical Tap Page Turn",

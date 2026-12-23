@@ -72,6 +72,8 @@
     "paragraphSpacing": "段落間隔",
     "showTopTitleProgress": "上部タイトル＆進捗表示",
     "showBottomTimeBattery": "下部時刻＆バッテリー表示",
+    "fullScreenContent": "コンテンツを全画面表示",
+    "fullScreenContentDesc": "本文を画面の上下端まで表示し、ページ番号・時刻・バッテリーは内容の上に重ねて表示します",
     "volumeButtonsPageTurn": "音量ボタンでページ送り",
     "volumeButtonsPageTurnDesc": "読書中は音量ボタンでページ送りします",
     "verticalTapPageTurn": "上下タップでページ送り",

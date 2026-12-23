@@ -72,6 +72,8 @@
     "paragraphSpacing": "Espacement des paragraphes",
     "showTopTitleProgress": "Titre et progression en haut",
     "showBottomTimeBattery": "Heure et batterie en bas",
+    "fullScreenContent": "Contenu plein écran",
+    "fullScreenContentDesc": "Le contenu du livre occupe tout l'écran en haut et en bas ; numéro de page, heure et batterie s'affichent en superposition",
     "volumeButtonsPageTurn": "Tourner les pages avec les boutons de volume",
     "volumeButtonsPageTurnDesc": "En lecture, les boutons de volume tournent les pages",
     "verticalTapPageTurn": "Tourner les pages par haut/bas",

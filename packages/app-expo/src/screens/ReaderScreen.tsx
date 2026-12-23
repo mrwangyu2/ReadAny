@@ -21,6 +21,7 @@ import { SyncButton } from "@/components/ui/SyncButton";
 import { useReaderBridge } from "@/hooks/use-reader-bridge";
 import type { RelocateEvent, SelectionEvent, VisibleTTSSegment } from "@/hooks/use-reader-bridge";
 import { startFileServer, stopFileServer } from "@/lib/reader/local-file-server";
+import { clearReaderResumeState, saveReaderResumeState } from "@/lib/reader/reader-resume";
 import type { RootStackParamList } from "@/navigation/RootNavigator";
 import {
   useAnnotationStore,
@@ -314,6 +315,7 @@ export function ReaderScreen({ route, navigation }: Props) {
   const aiConfig = useSettingsStore((s) => s.aiConfig);
   const showTopTitleProgress = readSettings.showTopTitleProgress !== false;
   const showBottomTimeBattery = readSettings.showBottomTimeBattery !== false;
+  const fullScreenContent = readSettings.fullScreenContent === true;
 
   // Track OS-level accessibility font scale; re-renders when the user
   // changes the system font size while the reader is open.
@@ -373,6 +375,13 @@ export function ReaderScreen({ route, navigation }: Props) {
         currentCfi: cfi,
       });
     }, 5000),
+  ).current;
+  // Remember the active reading location so a cold start can jump straight
+  // back to this book/page instead of showing the library first.
+  const throttledSaveResume = useRef(
+    throttle((bId: string, prog: number, cfi: string) => {
+      saveReaderResumeState({ bookId: bId, progress: prog, cfi });
+    }, 1000),
   ).current;
   const {
     addHighlight,
@@ -512,11 +521,38 @@ export function ReaderScreen({ route, navigation }: Props) {
   const isFocused = useIsFocused();
   const [appActive, setAppActive] = useState(true);
   useEffect(() => {
-    const sub = AppState.addEventListener("change", (s: AppStateStatus) =>
-      setAppActive(s === "active"),
-    );
+    const persistOnBackground = () => {
+      if (!lastCfiRef.current) return;
+      saveReaderResumeState(
+        { bookId, progress: progressRef.current, cfi: lastCfiRef.current },
+        { immediate: true },
+      );
+      const db = require("@readany/core/db/database");
+      runWithDbRetry(
+        () =>
+          db.updateBook(bookId, {
+            progress: progressRef.current,
+            currentCfi: lastCfiRef.current,
+          }),
+        { attempts: 10, initialDelayMs: 150 },
+      ).catch((err: Error) =>
+        console.warn("[ReaderScreen] Failed to save progress on background:", err),
+      );
+    };
+    const sub = AppState.addEventListener("change", (s: AppStateStatus) => {
+      setAppActive(s === "active");
+      if (s !== "active") persistOnBackground();
+    });
     return () => sub.remove();
-  }, []);
+  }, [bookId]);
+
+  // Leaving the reader intentionally (back to library / reset) clears the
+  // cold-start resume marker; process kill does not fire beforeRemove.
+  useEffect(() => {
+    return navigation.addListener("beforeRemove", () => {
+      clearReaderResumeState({ immediate: true });
+    });
+  }, [navigation]);
 
   // Load reader HTML asset
   useEffect(() => {
@@ -749,6 +785,7 @@ export function ReaderScreen({ route, navigation }: Props) {
         setCurrentCfi(detail.cfi);
         // Use throttled save instead of immediate update
         throttledSaveProgress(bookId, detail.fraction ?? 0, detail.cfi);
+        throttledSaveResume(bookId, detail.fraction ?? 0, detail.cfi);
       }
 
       // Mark translation ready after first successful relocate (CFI navigation done)
@@ -1115,7 +1152,12 @@ export function ReaderScreen({ route, navigation }: Props) {
         const platform = getPlatformService();
         const appData = await platform.getAppDataDir();
         const absPath = await platform.joinPath(appData, book.filePath);
-        const lastLocation = book.currentCfi || undefined;
+        const initialCfi = cfi || book.currentCfi || undefined;
+        const lastLocation = initialCfi;
+        saveReaderResumeState(
+          { bookId, cfi: initialCfi, progress: book.progress },
+          { immediate: true },
+        );
         const fileName = book.filePath.split("/").pop() || "book.epub";
         const mimeType = BOOK_FORMAT_MIME_TYPES[book.format] || "application/octet-stream";
 
@@ -1434,12 +1476,16 @@ export function ReaderScreen({ route, navigation }: Props) {
       ) ?? null)
     : null;
   const readerTopMargin = !showSearch
-    ? showTopTitleProgress
-      ? layoutTopInset + 30
-      : layoutTopInset
+    ? fullScreenContent
+      ? 0
+      : showTopTitleProgress
+        ? layoutTopInset + 30
+        : layoutTopInset
     : 0;
   const readerBottomInset =
-    !showSearch && showBottomTimeBattery ? Math.max(insets.bottom, 8) + 14 : 0;
+    !showSearch && !fullScreenContent && showBottomTimeBattery
+      ? Math.max(insets.bottom, 8) + 14
+      : 0;
   const batteryLabel = batteryLevel == null ? "--%" : `${Math.round(batteryLevel * 100)}%`;
   const selectionPopoverSelection = selection
     ? {
@@ -1465,7 +1511,7 @@ export function ReaderScreen({ route, navigation }: Props) {
     : null;
 
   return (
-    <View style={[s.container, { paddingBottom: insets.bottom }]}>
+    <View style={[s.container, { paddingBottom: fullScreenContent ? 0 : insets.bottom }]}>
       <Animated.View
         style={[s.readerStage, { transform: [{ translateY: readerPullAnim }] }]}
         pointerEvents="box-none"
@@ -1516,7 +1562,7 @@ export function ReaderScreen({ route, navigation }: Props) {
 
         {/* ─── Top Info Bar (always visible) ─── */}
         {!showSearch && !showControls && showTopTitleProgress && (
-          <View style={[s.topInfoBar, { top: layoutTopInset }]}>
+          <View pointerEvents="none" style={[s.topInfoBar, { top: layoutTopInset }]}>
             <View style={s.topInfoRow}>
               <Text style={s.topInfoText} numberOfLines={1}>
                 {currentChapter || bookTitle}

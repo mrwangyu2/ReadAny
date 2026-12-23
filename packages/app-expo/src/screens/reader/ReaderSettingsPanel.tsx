@@ -44,6 +44,7 @@ export function ReaderSettingsPanel({ visible, readSettings, bookId, onClose, on
     smoothReading,
     showTopTitleProgress,
     showBottomTimeBattery,
+    fullScreenContent,
     followSystemFontScale,
   } = readSettings;
 
@@ -313,6 +314,20 @@ export function ReaderSettingsPanel({ visible, readSettings, bookId, onClose, on
               </TouchableOpacity>
             </View>
           )}
+          <View style={s.settingRow}>
+            <View style={s.settingLabelBlock}>
+              <Text style={s.settingLabel}>{t("settings.fullScreenContent")}</Text>
+              <Text style={s.settingHint}>{t("settings.fullScreenContentDesc")}</Text>
+            </View>
+            <TouchableOpacity
+              style={[s.settingToggleBtn, !!fullScreenContent && s.settingToggleBtnActive]}
+              onPress={() => onUpdateSetting("fullScreenContent", !fullScreenContent)}
+            >
+              <Text style={[s.settingToggleText, !!fullScreenContent && s.settingToggleTextActive]}>
+                {fullScreenContent ? t("settings.enabled") : t("settings.disabled")}
+              </Text>
+            </TouchableOpacity>
+          </View>
           <View style={s.settingRow}>
             <Text style={s.settingLabel}>{t("settings.showTopTitleProgress")}</Text>
             <TouchableOpacity

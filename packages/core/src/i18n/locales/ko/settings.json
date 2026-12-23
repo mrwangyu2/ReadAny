@@ -72,6 +72,8 @@
     "paragraphSpacing": "문단 간격",
     "showTopTitleProgress": "상단 제목 및 진행률",
     "showBottomTimeBattery": "하단 시간 및 배터리",
+    "fullScreenContent": "콘텐츠 전체 화면 표시",
+    "fullScreenContentDesc": "책 내용이 화면 상단과 하단까지 채우며 페이지 번호, 시간, 배터리는 내용 위에 떠서 표시됩니다",
     "volumeButtonsPageTurn": "볼륨 버튼으로 페이지 넘기기",
     "volumeButtonsPageTurnDesc": "독서 중 볼륨 버튼으로 페이지를 넘깁니다",
     "verticalTapPageTurn": "위아래 탭으로 페이지 넘기기",

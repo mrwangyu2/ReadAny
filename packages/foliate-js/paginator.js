@@ -988,6 +988,7 @@ export class Paginator extends HTMLElement {
     #fillPromise = null // tracks in-progress #fillVisibleArea for awaiting
     #stabilizing = false // true while #display is stabilizing layout
     #rendered = false // true after first #display completes
+    #preloadCheckAt = 0
     #lastLayout = null // cached layout from the last #beforeRender call
     // Cache of section index → vertical (boolean). Populated as views
     // are loaded so we can check direction *before* loading a section.
@@ -1072,10 +1073,12 @@ export class Paginator extends HTMLElement {
             grid-row: 1 / -1;
             overflow: auto;
             overflow-anchor: auto;
+            overscroll-behavior: contain;
             flex-direction: column;
             background: var(--_scrollbar-track-bg, transparent);
             scrollbar-width: none;
             -ms-overflow-style: none;
+            -webkit-overflow-scrolling: touch;
         }
         :host([flow="scrolled"]) #container::-webkit-scrollbar {
             display: none;
@@ -1173,6 +1176,8 @@ export class Paginator extends HTMLElement {
             } else if (!this.scrolled) {
               this.#afterScroll('container-scroll')
             }
+            // Final unthrottled preload check once scrolling settles.
+            this.#preloadAdjacentViews()
         }, 250)
         this.#container.addEventListener('scroll', () => {
             if (!this.#isAnimating) this.dispatchEvent(new Event('scroll'))
@@ -1181,65 +1186,25 @@ export class Paginator extends HTMLElement {
             // snap animation #isAnimating is set and the destination background
             // is already in place, so the rebuild is skipped.
             if (!this.scrolled && !this.#isAnimating) this.#replaceBackground()
-            // Preload forward when fewer than minPages ahead
-            if (!this.noPreload && !this.noContinuousScroll && !this.#filling && !this.#stabilizing) {
-                const minPages = 5
-                const pagesAhead = this.size > 0
-                    ? Math.floor((this.#renderedViewSize - this.#renderedEnd) / this.size)
-                    : 0
-                if (pagesAhead < minPages) {
-                    const sorted = this.#sortedViews
-                    const lastIndex = sorted[sorted.length - 1]?.[0]
-                    if (lastIndex != null) {
-                        const nextIdx = this.#adjacentIndex(1, lastIndex)
-                        if (nextIdx != null && !this.#views.has(nextIdx) && this.#isSameDirection(nextIdx)) {
-                            this.#filling = true
-                            this.#loadAdjacentSection(nextIdx)
-                                .finally(() => {
-                                    this.#filling = false
-                                    this.dispatchEvent(new Event('stabilized'))
-                                })
-                        }
-                    }
-                }
-            }
-            // Preload backward when fewer than minPages behind, mirroring the
-            // forward buffer so scrolling up never dead-ends at the top with the
-            // previous section unloaded (readest/readest#4112). The
-            // #loadAdjacentSection scroll compensation keeps the viewport
-            // anchored as the section is inserted above.
-            if (this.scrolled && !this.noPreload && !this.noContinuousScroll
-                && !this.#filling && !this.#stabilizing) {
-                const minPages = 5
-                const pagesBehind = this.size > 0
-                    ? Math.floor(this.#renderedStart / this.size)
-                    : 0
-                if (pagesBehind < minPages) {
-                    const sorted = this.#sortedViews
-                    const firstIndex = sorted[0]?.[0]
-                    if (firstIndex != null) {
-                        const prevIdx = this.#adjacentIndex(-1, firstIndex)
-                        if (prevIdx != null && !this.#views.has(prevIdx) && this.#isSameDirection(prevIdx)) {
-                            this.#filling = true
-                            this.#loadAdjacentSection(prevIdx)
-                                .finally(() => {
-                                    this.#filling = false
-                                    this.dispatchEvent(new Event('stabilized'))
-                                })
-                        }
-                    }
-                }
+            // Preload checks read layout (view sizes/offsets); doing that on
+            // every scroll frame forces layout during momentum scrolling.
+            // Throttle while scrolling; debouncedScroll does the final check.
+            const now = performance.now()
+            if (now - this.#preloadCheckAt >= 180) {
+                this.#preloadCheckAt = now
+                this.#preloadAdjacentViews()
             }
             debouncedScroll()
         })
 
         const opts = { passive: false }
-        this.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
+        const startOpts = { passive: true }
+        this.addEventListener('touchstart', this.#onTouchStart.bind(this), startOpts)
         this.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
         this.addEventListener('touchend', this.#onTouchEnd.bind(this))
         this.addEventListener('touchcancel', this.#onTouchCancel.bind(this))
         this.addEventListener('load', ({ detail: { doc } }) => {
-            doc.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
+            doc.addEventListener('touchstart', this.#onTouchStart.bind(this), startOpts)
             doc.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
             doc.addEventListener('touchend', this.#onTouchEnd.bind(this))
             doc.addEventListener('touchcancel', this.#onTouchCancel.bind(this))
@@ -2169,9 +2134,11 @@ export class Paginator extends HTMLElement {
             startY: touch?.screenY,
             didPreventDefault: false,
         }
-        // Hint to browser that scrolling will occur for better GPU layer management
+        // Hint to browser that scrolling will occur for better GPU layer management.
+        // Do not promote the tall scrolled-mode iframe to a transform layer:
+        // that hurts memory/paint performance while dragging.
         const pv = this.#primaryView
-        if (pv?.element) {
+        if (!this.scrolled && pv?.element) {
             pv.element.style.willChange = 'transform'
         }
     }
@@ -2224,11 +2191,9 @@ export class Paginator extends HTMLElement {
     #onTouchMove(e) {
         const state = this.#touchState
         if (this.#navigationLocked || !state) return
-        const contents = this.getContents?.() ?? []
-        for (const { doc } of contents) {
-            const selection = doc?.getSelection?.()
-            if (selection && !selection.isCollapsed && selection.toString().trim()) return
-        }
+        // Selection state is validated in #onTouchStart; re-querying every
+        // loaded iframe document's selection on every touchmove added large
+        // per-frame overhead in continuous scroll mode.
         if (state.pinched) return
         state.pinched = globalThis.visualViewport.scale > 1
         if (state.pinched) return
@@ -2334,6 +2299,20 @@ export class Paginator extends HTMLElement {
         const frictionTau = 325
         const minVelocity = 0.015
         const maxDuration = 900
+        const scrollProp = this.scrollProp
+        const container = this.#container
+        // Scroll mode is continuous: clamp against the real scrollable range
+        // of the container. The paginator's #scrollBounds is anchored to the
+        // last discrete navigation target (roughly one viewport tall), so
+        // using it here made inertia snap content back after a long swipe.
+        const maxScroll = Math.max(
+            0,
+            this.#vertical
+                ? container.scrollWidth - container.clientWidth
+                : container.scrollHeight - container.clientHeight,
+        )
+        const min = this.#vertical && this.#rtl ? -maxScroll : 0
+        const max = this.#vertical && this.#rtl ? 0 : maxScroll
 
         const finish = () => {
             if (token !== this.#scrollInertiaToken) return
@@ -2350,10 +2329,9 @@ export class Paginator extends HTMLElement {
             if (elapsed >= maxDuration || Math.abs(currentVelocity) < minVelocity) return finish()
 
             const delta = currentVelocity * dt
-            const before = this.containerPosition
-            if (this.#vertical) this.scrollBy(0, delta)
-            else this.scrollBy(delta, 0)
-            const moved = Math.abs(this.containerPosition - before)
+            const before = container[scrollProp]
+            const next = Math.max(min, Math.min(max, before + delta))
+            const moved = Math.abs(next - before)
             if (moved < 0.01) {
                 const forward = this.#vertical ? delta < 0 : delta > 0
                 if (Math.abs(delta) > 2) {
@@ -2362,6 +2340,7 @@ export class Paginator extends HTMLElement {
                 }
                 return finish()
             }
+            container[scrollProp] = next
             this.#scrollInertiaFrame = requestAnimationFrame(step)
         }
         this.#scrollInertiaFrame = requestAnimationFrame(step)
@@ -2631,6 +2610,54 @@ export class Paginator extends HTMLElement {
         } finally {
             this.#filling = false
             this.dispatchEvent(new Event('stabilized'))
+        }
+    }
+    #preloadAdjacentViews() {
+        if (this.noPreload || this.noContinuousScroll || this.#filling || this.#stabilizing) return
+        const size = this.size
+        if (!(size > 0)) return
+        const sorted = this.#sortedViews
+        if (!sorted.length) return
+        const minPages = 5
+        const renderedStart = this.#renderedStart
+        const renderedEnd = renderedStart + size
+        // Preload forward when fewer than minPages ahead
+        const pagesAhead = Math.floor((this.#renderedViewSize - renderedEnd) / size)
+        if (pagesAhead < minPages) {
+            const lastIndex = sorted[sorted.length - 1]?.[0]
+            if (lastIndex != null) {
+                const nextIdx = this.#adjacentIndex(1, lastIndex)
+                if (nextIdx != null && !this.#views.has(nextIdx) && this.#isSameDirection(nextIdx)) {
+                    this.#filling = true
+                    this.#loadAdjacentSection(nextIdx)
+                        .finally(() => {
+                            this.#filling = false
+                            this.dispatchEvent(new Event('stabilized'))
+                        })
+                }
+            }
+        }
+        // Preload backward when fewer than minPages behind, mirroring the
+        // forward buffer so scrolling up never dead-ends at the top with the
+        // previous section unloaded (readest/readest#4112). The
+        // #loadAdjacentSection scroll compensation keeps the viewport
+        // anchored as the section is inserted above.
+        if (this.scrolled && !this.#filling) {
+            const pagesBehind = Math.floor(renderedStart / size)
+            if (pagesBehind < minPages) {
+                const firstIndex = sorted[0]?.[0]
+                if (firstIndex != null) {
+                    const prevIdx = this.#adjacentIndex(-1, firstIndex)
+                    if (prevIdx != null && !this.#views.has(prevIdx) && this.#isSameDirection(prevIdx)) {
+                        this.#filling = true
+                        this.#loadAdjacentSection(prevIdx)
+                            .finally(() => {
+                                this.#filling = false
+                                this.dispatchEvent(new Event('stabilized'))
+                            })
+                    }
+                }
+            }
         }
     }
     #afterScroll(reason) {
