@@ -631,6 +631,7 @@ export function ReaderScreen({ route, navigation }: Props) {
         useBookFonts: settings.useBookFonts,
         viewMode: settings.viewMode,
         paginatedLayout: settings.paginatedLayout,
+        fixedLayoutPagesPerScreen: settings.fixedLayoutPagesPerScreen ?? "auto",
         smoothReading: settings.smoothReading === true,
         verticalTapPageTurn: settings.verticalTapPageTurn === true,
         customFontFaceCSS: fontCSS,
@@ -1188,6 +1189,7 @@ export function ReaderScreen({ route, navigation }: Props) {
             useBookFonts: readSettings.useBookFonts,
             viewMode: readSettings.viewMode,
             paginatedLayout: readSettings.paginatedLayout,
+            fixedLayoutPagesPerScreen: readSettings.fixedLayoutPagesPerScreen ?? "auto",
             smoothReading: readSettings.smoothReading === true,
             verticalTapPageTurn: readSettings.verticalTapPageTurn === true,
           },
@@ -2055,6 +2057,7 @@ export function ReaderScreen({ route, navigation }: Props) {
         visible={showSettings}
         readSettings={readSettings}
         bookId={bookId}
+        isFixedLayoutBook={book?.format === "pdf" || book?.format === "cbz"}
         onClose={() => setShowSettings(false)}
         onUpdateSetting={updateSetting}
         onRubyModeChange={async (mode) => {

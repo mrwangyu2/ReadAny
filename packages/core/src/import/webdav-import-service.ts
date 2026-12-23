@@ -5,6 +5,7 @@ import {
   downloadRemoteFileResumable,
 } from "../sync/resumable-download";
 import { WebDavClient, sanitizeWebDavUrl } from "../sync/webdav-client";
+import { stripImportTempFilePrefix } from "../utils/import-name";
 import {
   type WebDavImportEntry,
   type WebDavImportListing,
@@ -110,8 +111,11 @@ function toImportEntry(
     isDirectory: boolean;
   },
 ): WebDavImportEntry {
+  const displayName = resource.isDirectory
+    ? resource.name
+    : stripImportTempFilePrefix(resource.name);
   return {
-    name: resource.name,
+    name: displayName,
     relativePath: toWebDavImportRelativePath(source, resource.path),
     isDirectory: resource.isDirectory,
     size: resource.size,

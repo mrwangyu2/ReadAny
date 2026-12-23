@@ -87,6 +87,7 @@ export interface ViewSettings {
   viewMode: ViewMode;
   paginatedLayout: PaginatedLayout;
   fixedLayoutZoom?: number; // relative zoom multiplier for PDF/CBZ fixed layouts
+  fixedLayoutPagesPerScreen?: "auto" | 1 | 2 | 3 | 4; // fixed-layout pages shown vertically per screen
   pageMargin: number; // px
   paragraphSpacing: number;
   justifyBodyText?: boolean; // default true: justify eligible reflowable EPUB body paragraphs

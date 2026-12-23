@@ -17,12 +17,21 @@ interface Props {
   visible: boolean;
   readSettings: ReadSettings;
   bookId?: string;
+  isFixedLayoutBook?: boolean;
   onClose: () => void;
   onUpdateSetting: <K extends keyof ReadSettings>(key: K, value: ReadSettings[K]) => void;
   onRubyModeChange?: (mode: RubyMode) => void;
 }
 
-export function ReaderSettingsPanel({ visible, readSettings, bookId, onClose, onUpdateSetting, onRubyModeChange }: Props) {
+export function ReaderSettingsPanel({
+  visible,
+  readSettings,
+  bookId,
+  isFixedLayoutBook = false,
+  onClose,
+  onUpdateSetting,
+  onRubyModeChange,
+}: Props) {
   const colors = useColors();
   const s = makeStyles(colors);
   const insets = useSafeAreaInsets();
@@ -46,6 +55,7 @@ export function ReaderSettingsPanel({ visible, readSettings, bookId, onClose, on
     showBottomTimeBattery,
     fullScreenContent,
     followSystemFontScale,
+    fixedLayoutPagesPerScreen = "auto",
   } = readSettings;
 
   return (
@@ -264,6 +274,49 @@ export function ReaderSettingsPanel({ visible, readSettings, bookId, onClose, on
               </TouchableOpacity>
             </View>
           </View>
+          {/* Fixed-layout (PDF/CBZ) pages per screen: fills portrait screens */}
+          {isFixedLayoutBook && (
+            <View
+              style={[
+                s.settingRow,
+                { flexDirection: "column", alignItems: "stretch", gap: 10 },
+              ]}
+            >
+              <View style={s.settingLabelBlock}>
+                <Text style={s.settingLabel}>
+                  {t("reader.pagesPerScreen", "每屏页数")}
+                </Text>
+                <Text style={s.settingHint}>
+                  {t(
+                    "reader.pagesPerScreenDesc",
+                    "根据屏幕大小自动排列多页，充分利用屏幕",
+                  )}
+                </Text>
+              </View>
+              <View style={[s.viewModeRow, { flexWrap: "wrap" }]}>
+                {(["auto", 1, 2, 3, 4] as const).map((option) => {
+                  const active = fixedLayoutPagesPerScreen === option;
+                  return (
+                    <TouchableOpacity
+                      key={String(option)}
+                      style={[
+                        s.viewModeBtn,
+                        { paddingHorizontal: 12 },
+                        active && s.viewModeBtnActive,
+                      ]}
+                      onPress={() => onUpdateSetting("fixedLayoutPagesPerScreen", option)}
+                    >
+                      <Text style={[s.viewModeBtnText, active && s.viewModeBtnTextActive]}>
+                        {option === "auto"
+                          ? t("reader.pagesPerScreenAuto", "自动")
+                          : t("reader.pagesPerScreenCount", "{{count}} 页", { count: option })}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
           {/* Vertical tap page turn: top = previous, bottom = next, center = menu */}
           <View style={s.settingRow}>
             <View style={s.settingLabelBlock}>

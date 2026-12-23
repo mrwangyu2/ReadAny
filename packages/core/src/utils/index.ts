@@ -66,3 +66,9 @@ export {
 export { getBookProgressPercent, normalizeBookProgress } from "./book-progress";
 export type { BookMetadataFormValues, ExtractedBookMetadata } from "./book-metadata";
 export { formatBytes, formatEta, formatSpeed } from "./format-transfer";
+export {
+  deriveBookTitleFromFileName,
+  hasImportTempFilePrefix,
+  normalizeImportedBookTitle,
+  stripImportTempFilePrefix,
+} from "./import-name";

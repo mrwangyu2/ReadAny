@@ -29,9 +29,29 @@ const getViewport = (doc, viewport) => {
 };
 
 export class FixedLayout extends HTMLElement {
-  static observedAttributes = ["zoom", "zoom-factor", "spread"];
+  static observedAttributes = ["zoom", "zoom-factor", "spread", "stack-pages"];
   #root = this.attachShadow({ mode: "closed" });
-  #observer = new ResizeObserver(() => this.#render());
+  #observer = new ResizeObserver(() => {
+    const { width, height } = this.getBoundingClientRect();
+    if (
+      this.#isStackEnabled() &&
+      this.#stackFrames.length > 0 &&
+      (Math.abs(width - this.#stackLayoutWidth) > 2 ||
+        Math.abs(height - this.#stackLayoutHeight) > 2)
+    ) {
+      const currentSection = Math.max(0, this.index);
+      this.#stackLayoutWidth = width;
+      this.#stackLayoutHeight = height;
+      this.#stackLoadToken += 1;
+      this.#stackFrames = [];
+      this.#stackGroupStart = -1;
+      this.#index = -1;
+      this.#root.replaceChildren();
+      void this.#reloadAtSection(currentSection, "layout");
+      return;
+    }
+    this.#render();
+  });
   #spreads;
   #index = -1;
   defaultViewport;
@@ -43,6 +63,13 @@ export class FixedLayout extends HTMLElement {
   #side;
   #zoom;
   #zoomFactor = 1;
+  #stackSetting = null;
+  #stackFrames = [];
+  #stackGroupStart = -1;
+  #stackLoadToken = 0;
+  #stackLayoutWidth = 0;
+  #stackLayoutHeight = 0;
+  #stackScale = 1;
   constructor() {
     super();
 
@@ -76,7 +103,65 @@ export class FixedLayout extends HTMLElement {
         this.spread = value;
         void this.#applySpreadChange(value);
         break;
+      case "stack-pages": {
+        const next = this.#parseStackSetting(value);
+        if (next === this.#stackSetting) break;
+        this.#stackSetting = next;
+        void this.#applyStackSettingChange();
+        break;
+      }
     }
+  }
+  #parseStackSetting(value) {
+    if (value == null || value === "" || value === "off") return null;
+    if (value === "auto") return "auto";
+    const parsed = Number.parseInt(value, 10);
+    if (!Number.isFinite(parsed) || parsed < 1) return null;
+    return Math.min(4, parsed);
+  }
+  #isStackEnabled() {
+    return this.#stackSetting != null;
+  }
+  #getStackPagesPerScreen() {
+    const setting = this.#stackSetting;
+    if (!setting) return 1;
+    if (typeof setting === "number") return setting;
+    const vp = this.defaultViewport;
+    const { width, height } = this.getBoundingClientRect();
+    const viewportWidth = Number(vp?.width);
+    const viewportHeight = Number(vp?.height);
+    if (!(width > 0 && height > 0 && viewportWidth > 0 && viewportHeight > 0)) return 1;
+    const pageHeightAtFitWidth = (viewportHeight / viewportWidth) * width;
+    const estimated = height / pageHeightAtFitWidth;
+    return Math.max(1, Math.min(4, Math.round(estimated)));
+  }
+  async #reloadAtSection(sectionIndex, reason = "layout") {
+    if (!this.book?.sections?.length) return;
+    const clamped = Math.max(0, Math.min(this.book.sections.length - 1, sectionIndex));
+    const section = this.book.sections[clamped];
+    if (!section) return;
+    const target = this.getSpreadOf(section);
+    if (!target) return;
+    if (this.#isStackEnabled()) {
+      await this.goToSpread(target.index, "center", reason);
+    } else {
+      await this.goToSpread(target.index, target.side, reason);
+    }
+  }
+  async #applyStackSettingChange() {
+    if (!this.book?.sections?.length) return;
+    const currentSection = Math.max(0, this.index);
+    this.#stackLoadToken += 1;
+    this.#stackFrames = [];
+    this.#stackGroupStart = -1;
+    this.#index = -1;
+    this.#root.replaceChildren();
+    if (!this.#isStackEnabled()) {
+      this.style.flexDirection = "";
+      this.#stackLayoutWidth = 0;
+      this.#stackLayoutHeight = 0;
+    }
+    await this.#reloadAtSection(currentSection, "layout");
   }
   #buildSpreads(book) {
     const { rendition } = book;
@@ -124,6 +209,7 @@ export class FixedLayout extends HTMLElement {
     this.#spreads = this.#buildSpreads(this.book);
     const target = currentSection ? this.getSpreadOf(currentSection) : null;
     this.#index = -1;
+    if (this.#isStackEnabled()) return;
     await this.goToSpread(
       target?.index ?? 0,
       target?.side ?? (this.rtl ? "right" : "left"),
@@ -171,6 +257,10 @@ export class FixedLayout extends HTMLElement {
     });
   }
   #render(side = this.#side) {
+    if (this.#isStackEnabled()) {
+      this.#renderStack();
+      return;
+    }
     if (!side) return;
     const left = this.#left ?? {};
     const right = this.#center ?? this.#right ?? {};
@@ -233,7 +323,98 @@ export class FixedLayout extends HTMLElement {
       transform(right);
     }
   }
+  #renderStack() {
+    const frames = this.#stackFrames;
+    if (!frames.length) return;
+    const { width, height } = this.getBoundingClientRect();
+    let maxWidth = 0;
+    let totalHeight = 0;
+    for (const frame of frames) {
+      const frameWidth = Number(frame.width) || 0;
+      const frameHeight = Number(frame.height) || 0;
+      if (frameWidth > maxWidth) maxWidth = frameWidth;
+      totalHeight += frameHeight;
+    }
+    if (!(width > 0 && height > 0 && maxWidth > 0 && totalHeight > 0)) return;
+    const fitScale = Math.min(width / maxWidth, height / totalHeight) || 1;
+    const scale = fitScale * this.#zoomFactor;
+    this.#stackScale = scale;
+    for (const frame of frames) {
+      const { element, iframe, width: frameWidth, height: frameHeight, blank, onZoom } = frame;
+      if (!iframe) continue;
+      if (onZoom) onZoom({ doc: iframe.contentDocument, scale });
+      const scaledWidth = (Number(frameWidth) || 0) * scale;
+      const scaledHeight = (Number(frameHeight) || 0) * scale;
+      Object.assign(iframe.style, {
+        width: `${scaledWidth}px`,
+        height: `${scaledHeight}px`,
+        transform: "none",
+        transformOrigin: "top left",
+        display: blank ? "none" : "block",
+      });
+      Object.assign(element.style, {
+        width: `${scaledWidth}px`,
+        height: `${scaledHeight}px`,
+        overflow: "hidden",
+        display: blank ? "none" : "block",
+        flexShrink: "0",
+        marginBlock: "0",
+      });
+    }
+  }
+  async #goToStackSpread(spreadIndex, reason) {
+    if (!this.#spreads?.length) return;
+    const pagesPerScreen = this.#getStackPagesPerScreen();
+    const groupStart = Math.max(0, Math.floor(spreadIndex / pagesPerScreen) * pagesPerScreen);
+    if (
+      this.#stackGroupStart === groupStart &&
+      this.#stackFrames.length > 0
+    ) {
+      this.#renderStack();
+      return;
+    }
+    const token = ++this.#stackLoadToken;
+    this.#stackGroupStart = groupStart;
+    this.#index = groupStart;
+    this.#root.replaceChildren();
+    this.#stackFrames = [];
+    this.style.flexDirection = "column";
+    const rect = this.getBoundingClientRect();
+    this.#stackLayoutWidth = rect.width;
+    this.#stackLayoutHeight = rect.height;
+    const entries = [];
+    for (
+      let index = groupStart;
+      index < Math.min(groupStart + pagesPerScreen, this.#spreads.length);
+      index += 1
+    ) {
+      const spread = this.#spreads[index];
+      if (!spread) break;
+      const section = spread.center ?? spread.left ?? spread.right;
+      if (!section) continue;
+      entries.push({ index: this.book.sections.indexOf(section), section });
+    }
+    const loaded = await Promise.all(
+      entries.map(async (entry) => ({
+        index: entry.index,
+        src: await entry.section.load?.(),
+      })),
+    );
+    if (token !== this.#stackLoadToken) return;
+    for (const entry of loaded) {
+      const frame = await this.#createFrame({ index: entry.index, src: entry.src });
+      if (token !== this.#stackLoadToken) {
+        frame.element?.remove();
+        return;
+      }
+      this.#stackFrames.push(frame);
+    }
+    this.#side = "center";
+    this.#renderStack();
+    this.#reportLocation(reason);
+  }
   async #showSpread({ left, right, center, side }) {
+    if (this.#isStackEnabled()) return;
     this.#root.replaceChildren();
     this.#left = null;
     this.#right = null;
@@ -304,6 +485,10 @@ export class FixedLayout extends HTMLElement {
   }
   async goToSpread(index, side, reason) {
     if (index < 0 || index > this.#spreads.length - 1) return;
+    if (this.#isStackEnabled()) {
+      await this.#goToStackSpread(index, reason);
+      return;
+    }
     if (index === this.#index) {
       this.#render(side);
       return;
@@ -341,10 +526,20 @@ export class FixedLayout extends HTMLElement {
     await this.goToSpread(index, side);
   }
   async next() {
+    if (this.#isStackEnabled()) {
+      const pagesPerScreen = this.#getStackPagesPerScreen();
+      const current = this.#stackGroupStart >= 0 ? this.#stackGroupStart : this.#index;
+      return this.goToSpread(current + pagesPerScreen, "center", "page");
+    }
     const s = this.rtl ? this.#goLeft() : this.#goRight();
     if (!s) return this.goToSpread(this.#index + 1, this.rtl ? "right" : "left", "page");
   }
   async prev() {
+    if (this.#isStackEnabled()) {
+      const pagesPerScreen = this.#getStackPagesPerScreen();
+      const current = this.#stackGroupStart >= 0 ? this.#stackGroupStart : this.#index;
+      return this.goToSpread(current - pagesPerScreen, "center", "page");
+    }
     const s = this.rtl ? this.#goRight() : this.#goLeft();
     if (!s) return this.goToSpread(this.#index - 1, this.rtl ? "left" : "right", "page");
   }

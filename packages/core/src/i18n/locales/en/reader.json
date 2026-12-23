@@ -79,7 +79,11 @@
     "returnToOriginal": "Return to the position before search?",
     "searchComplete": "Search complete",
     "unknownBook": "Untitled book",
-    "viewNote": "View note"
+    "viewNote": "View note",
+    "pagesPerScreen": "Pages per screen",
+    "pagesPerScreenDesc": "Arrange multiple pages to fill the screen based on screen size",
+    "pagesPerScreenAuto": "Auto",
+    "pagesPerScreenCount": "{{count}} pages"
   },
   "bookmarks": {
     "title": "Bookmarks",

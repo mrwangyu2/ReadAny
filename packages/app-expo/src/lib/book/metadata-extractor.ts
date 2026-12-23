@@ -9,6 +9,7 @@
  * Optimized: only decompresses the 2-3 ZIP entries needed for metadata
  * (container.xml, OPF, cover image) instead of the entire EPUB.
  */
+import { deriveBookTitleFromFileName } from "@readany/core/utils";
 import { toByteArray } from "base64-js";
 import * as LegacyFileSystem from "expo-file-system/legacy";
 import pako from "pako";
@@ -147,7 +148,7 @@ export async function extractBookMetadata(
   fileName: string,
 ): Promise<ExtractedMeta> {
   const fallback: ExtractedMeta = {
-    title: fileName.replace(/\.\w+$/i, "") || "Untitled",
+    title: deriveBookTitleFromFileName(fileName),
     author: "",
     coverBytes: null,
     coverMimeType: null,
@@ -173,7 +174,7 @@ export async function extractBookMetadataFromFile(
   fileName: string,
 ): Promise<ExtractedMeta> {
   const fallback: ExtractedMeta = {
-    title: fileName.replace(/\.\w+$/i, "") || "Untitled",
+    title: deriveBookTitleFromFileName(fileName),
     author: "",
     coverBytes: null,
     coverMimeType: null,
@@ -198,7 +199,7 @@ export async function extractBookMetadataFromFile(
 
 async function extractMobiMetadata(file: BlobLikeFile, fileName: string): Promise<ExtractedMeta> {
   const fallback: ExtractedMeta = {
-    title: fileName.replace(/\.\w+$/i, "") || "Untitled",
+    title: deriveBookTitleFromFileName(fileName),
     author: "",
     coverBytes: null,
     coverMimeType: null,

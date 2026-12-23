@@ -14,7 +14,12 @@ import * as db from "@readany/core/db/database";
 import { runWithDbRetry } from "@readany/core/db/write-retry";
 import { getPlatformService } from "@readany/core/services";
 import type { Book, BookGroup, LibraryFilter, SortField, SortOrder } from "@readany/core/types";
-import { generateId } from "@readany/core/utils";
+import {
+  deriveBookTitleFromFileName,
+  generateId,
+  normalizeImportedBookTitle,
+  stripImportTempFilePrefix,
+} from "@readany/core/utils";
 import { File as ExpoFile } from "expo-file-system";
 import * as LegacyFileSystem from "expo-file-system/legacy";
 import { create } from "zustand";
@@ -194,7 +199,7 @@ async function extractMobileImportMetadata(params: {
   }
 
   return {
-    title: fileName.replace(/\.\w+$/i, "") || "Untitled",
+    title: deriveBookTitleFromFileName(fileName),
     author: "",
     coverBytes: null,
     coverMimeType: null,
@@ -337,9 +342,11 @@ async function restoreDeletedMobileBook(
   if (!originalBook) return null;
 
   const filePath = fileInfo.uri;
-  const originalName = fileInfo.name
-    ? decodeURIComponent(fileInfo.name)
-    : decodeURIComponent(filePath.split("/").pop() || "book");
+  const originalName = stripImportTempFilePrefix(
+    fileInfo.name
+      ? decodeURIComponent(fileInfo.name)
+      : decodeURIComponent(filePath.split("/").pop() || "book"),
+  );
   const ext = originalName.split(".").pop()?.toLowerCase();
   const formatMap: Record<string, Book["format"]> = {
     epub: "epub",
@@ -534,9 +541,11 @@ async function inspectDeletedMobileBookCandidate(
   if (!originalBook) return null;
 
   const filePath = fileInfo.uri;
-  const originalName = fileInfo.name
-    ? decodeURIComponent(fileInfo.name)
-    : decodeURIComponent(filePath.split("/").pop() || "book");
+  const originalName = stripImportTempFilePrefix(
+    fileInfo.name
+      ? decodeURIComponent(fileInfo.name)
+      : decodeURIComponent(filePath.split("/").pop() || "book"),
+  );
   const ext = originalName.split(".").pop()?.toLowerCase();
   const formatMap: Record<string, Book["format"]> = {
     epub: "epub",
@@ -664,6 +673,32 @@ async function inspectDeletedMobileBookCandidate(
   return { title, author, format, fileHash };
 }
 
+function cleanLegacyImportBookTitle(book: Book): { book: Book; changed: boolean } {
+  const title = normalizeImportedBookTitle(book.meta.title);
+  if (!title || title === book.meta.title) return { book, changed: false };
+  return {
+    book: { ...book, meta: { ...book.meta, title }, updatedAt: Date.now() },
+    changed: true,
+  };
+}
+
+async function normalizeLegacyImportTitles(books: Book[]): Promise<Book[]> {
+  const cleaned = books.map((book) => cleanLegacyImportBookTitle(book));
+  if (!cleaned.some((entry) => entry.changed)) return books;
+  const result: Book[] = [];
+  for (const entry of cleaned) {
+    if (entry.changed) {
+      try {
+        await runWithDbRetry(() => db.updateBook(entry.book.id, { meta: entry.book.meta }));
+      } catch (err) {
+        console.warn(`[Library] Failed to clean legacy import title for ${entry.book.id}:`, err);
+      }
+    }
+    result.push(entry.book);
+  }
+  return result;
+}
+
 export const useLibraryStore = create<LibraryState>((set, get) => ({
   books: [],
   groups: [],
@@ -693,11 +728,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const cachedGroups = await loadFromFS<BookGroup[]>("library-groups");
       if (cached && cached.length > 0) {
         const groups = cachedGroups ?? get().groups;
+        const normalizedCached = cached.map((book) => cleanLegacyImportBookTitle(book).book);
         set((state) => ({
-          books: cached,
+          books: normalizedCached,
           groups,
           isLoaded: true,
-          allTags: computeTags(cached),
+          allTags: computeTags(normalizedCached),
           activeGroupId: keepActiveGroupId(state.activeGroupId, groups),
         }));
       }
@@ -707,7 +743,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
     try {
       await db.initDatabase();
-      const [books, groups] = await Promise.all([db.getBooks(), db.getGroups()]);
+      const [rawBooks, groups] = await Promise.all([db.getBooks(), db.getGroups()]);
+      const books = await normalizeLegacyImportTitles(rawBooks);
       const dbTags = computeTags(books);
 
       // Load saved tags from FS (may include empty tags not assigned to any book)
@@ -843,9 +880,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       await db.initDatabase();
       for (const fileInfo of files) {
         const filePath = fileInfo.uri;
-        const originalName = fileInfo.name
-          ? decodeURIComponent(fileInfo.name)
-          : decodeURIComponent(filePath.split("/").pop() || "book");
+        const originalName = stripImportTempFilePrefix(
+          fileInfo.name
+            ? decodeURIComponent(fileInfo.name)
+            : decodeURIComponent(filePath.split("/").pop() || "book"),
+        );
         try {
           const ext = originalName.split(".").pop()?.toLowerCase();
           const formatMap: Record<string, Book["format"]> = {

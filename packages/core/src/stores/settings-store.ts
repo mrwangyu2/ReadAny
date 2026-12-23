@@ -51,6 +51,7 @@ const defaultReadSettings: ReadSettings = {
   viewMode: "paginated",
   paginatedLayout: "double",
   fixedLayoutZoom: 1,
+  fixedLayoutPagesPerScreen: "auto",
   pageMargin: 40,
   paragraphSpacing: 16,
   justifyBodyText: true,

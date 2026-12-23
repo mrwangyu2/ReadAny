@@ -75,7 +75,11 @@
     "returnToOriginal": "검색 전 위치로 돌아갈까요?",
     "searchComplete": "검색 완료",
     "unknownBook": "제목 없는 책",
-    "viewNote": "노트 보기"
+    "viewNote": "노트 보기",
+    "pagesPerScreen": "화면당 페이지 수",
+    "pagesPerScreenDesc": "화면 크기에 맞게 여러 페이지를 자동 배치해 화면을 최대한 활용합니다",
+    "pagesPerScreenAuto": "자동",
+    "pagesPerScreenCount": "{{count}}페이지"
   },
   "bookmarks": {
     "title": "북마크",

@@ -3,11 +3,13 @@
  *
  * Strategy:
  * - Large files are uploaded in chunks (partial PUT with Content-Range) to a
- *   remote temporary path under /readany/data/.uploads/.
+ *   remote temporary path under /readany/data/uploads-partial/.
  * - The remote byte count (PROPFIND) determines the resume offset, so uploads
  *   survive network drops, app restarts, and subsequent sync runs.
  * - On completion the temp file is MOVEd onto the final path (overwrite),
  *   avoiding other devices seeing a partially written book file.
+ * - If MOVE fails (e.g. a reverse proxy rejects the Destination scheme/port),
+ *   fall back to chunked partial PUT directly onto the final path.
  * - Servers that reject or ignore Content-Range trigger
  *   UploadResumableUnsupportedError; the caller falls back to a full upload.
  */
@@ -19,7 +21,10 @@ import type { ISyncBackend } from "./sync-backend";
 import { REMOTE_DATA } from "./sync-types";
 
 export const DEFAULT_UPLOAD_CHUNK_SIZE = 2 * 1024 * 1024;
-export const REMOTE_UPLOAD_TEMP_DIR = `${REMOTE_DATA}/.uploads`;
+// Keep the remote directory non-hidden: Apache/nginx WebDAV vhosts commonly
+// deny dot-prefixed paths (e.g. `<FilesMatch "^\.(?!well-known)"> Require all denied`),
+// which made every partial PUT/PROPFIND fail with 403. Local metadata can stay hidden.
+export const REMOTE_UPLOAD_TEMP_DIR = `${REMOTE_DATA}/uploads-partial`;
 const UPLOAD_META_DIR = ".uploads";
 const DEFAULT_UPLOAD_MAX_ATTEMPTS = 3;
 const DEFAULT_RETRY_BASE_DELAY_MS = 500;
@@ -527,7 +532,211 @@ export async function uploadRemoteFileResumable(
     throw error;
   }
 
-  await backend.move(tempPath, remotePath, { overwrite: true });
+  // Some reverse proxies reject WebDAV MOVE (e.g. nginx leaves the public
+  // Destination scheme/port while Apache expects the upstream one, returning
+  // 502). Fall back to uploading the same chunks directly to the final path so
+  // syncing still completes; if this server also rejects partial PUT on the
+  // final path, markUnsupportedAndThrow lets the caller do a full upload.
+  const uploadDirectlyToFinalPath = async (): Promise<void> => {
+    // Best-effort remove any previous target so partial PUT starts clean and
+    // statFile verifies only the bytes written by this fallback attempt.
+    try {
+      await backend.delete(remotePath);
+    } catch {}
+    reportProgress(0);
+    let directUploaded = 0;
+    let directAttempts = 0;
+    let directChunkIndex = 0;
+    while (directUploaded < totalSize) {
+      const offset = directUploaded;
+      const length = Math.min(chunkSize, totalSize - offset);
+      const expectedAfter = offset + length;
+      directChunkIndex += 1;
+      uploadLog("info", "upload.fallback-request", {
+        remotePath,
+        targetPath: remotePath,
+        chunk: directChunkIndex,
+        offset,
+        length,
+        expectedAfter,
+        totalSize,
+        attempt: directAttempts + 1,
+      });
+
+      let result: UploadFileRangeResult | null = null;
+      try {
+        result = await uploadRangeFn.call(backend, remotePath, localPath, {
+          offset,
+          length,
+          totalBytes: totalSize,
+        });
+      } catch (error) {
+        directAttempts += 1;
+        const message = errorMessage(error);
+        uploadLog("warn", "upload.fallback-error", {
+          remotePath,
+          targetPath: remotePath,
+          chunk: directChunkIndex,
+          offset,
+          attempt: directAttempts,
+          errorCategory: /timeout|timed out/i.test(message) ? "timeout" : "network",
+          message,
+          preserveTemp: true,
+        });
+        if (directAttempts >= maxAttempts) throw error;
+        const delay = retryBaseDelayMs * 2 ** (directAttempts - 1);
+        uploadLog("info", "upload.retry", {
+          remotePath,
+          targetPath: remotePath,
+          attempt: directAttempts + 1,
+          delayMs: delay,
+          uploadedBytes: directUploaded,
+          fallback: true,
+        });
+        await sleep(delay);
+        continue;
+      }
+
+      const status = Number.isFinite(result.status) ? result.status : 0;
+      uploadLog("info", "upload.fallback-result", {
+        remotePath,
+        targetPath: remotePath,
+        chunk: directChunkIndex,
+        status,
+        offset,
+        length,
+        uploadedBytes: expectedAfter,
+        totalSize,
+      });
+
+      if (PARTIAL_PUT_UNSUPPORTED_STATUSES.has(status)) {
+        await markUnsupportedAndThrow("fallback-partial-put-rejected", status);
+      }
+      if (status === 401 || status === 403 || status === 404 || status === 409) {
+        uploadLog("error", "upload.fallback-error", {
+          remotePath,
+          targetPath: remotePath,
+          chunk: directChunkIndex,
+          status,
+          errorCategory: status === 401 || status === 403 ? "auth" : "http-4xx",
+          preserveTemp: true,
+        });
+        throw new Error(`WebDAV upload failed for ${remotePath}: HTTP ${status}`);
+      }
+      if (status === 408 || status === 429 || status >= 500 || status === 0) {
+        directAttempts += 1;
+        if (directAttempts >= maxAttempts) {
+          throw new Error(`WebDAV upload failed for ${remotePath}: HTTP ${status}`);
+        }
+        const delay = retryBaseDelayMs * 2 ** (directAttempts - 1);
+        uploadLog("info", "upload.retry", {
+          remotePath,
+          targetPath: remotePath,
+          attempt: directAttempts + 1,
+          delayMs: delay,
+          uploadedBytes: directUploaded,
+          fallback: true,
+        });
+        await sleep(delay);
+        continue;
+      }
+      if (status < 200 || status >= 300) {
+        uploadLog("error", "upload.fallback-error", {
+          remotePath,
+          targetPath: remotePath,
+          chunk: directChunkIndex,
+          status,
+          errorCategory: "http-4xx",
+          preserveTemp: true,
+        });
+        throw new Error(`WebDAV upload failed for ${remotePath}: HTTP ${status}`);
+      }
+
+      directAttempts = 0;
+      directUploaded = expectedAfter;
+      reportProgress(directUploaded);
+
+      const shouldVerify =
+        directUploaded >= totalSize || directChunkIndex === 2 || directChunkIndex % 8 === 0;
+      if (shouldVerify) {
+        let stat: RemoteFileMetadata | null = null;
+        try {
+          stat = await statFile(remotePath);
+        } catch (error) {
+          uploadLog("warn", "upload.fallback-verify", {
+            remotePath,
+            targetPath: remotePath,
+            chunk: directChunkIndex,
+            errorCategory: "network",
+            message: errorMessage(error),
+          });
+          continue;
+        }
+        if (!stat || stat.size === undefined) {
+          uploadLog("warn", "upload.fallback-verify", {
+            remotePath,
+            targetPath: remotePath,
+            chunk: directChunkIndex,
+            expected: directUploaded,
+            actual: -1,
+            ok: false,
+          });
+          continue;
+        }
+        const actualSize = Math.floor(stat.size);
+        uploadLog("info", "upload.fallback-verify", {
+          remotePath,
+          targetPath: remotePath,
+          chunk: directChunkIndex,
+          expected: directUploaded,
+          actual: actualSize,
+          ok: actualSize === directUploaded,
+        });
+        if (actualSize !== directUploaded) {
+          await markUnsupportedAndThrow("fallback-partial-put-ignored", status);
+        }
+      }
+    }
+
+    try {
+      const finalStat = await statFile(remotePath);
+      const finalSize = finalStat?.size !== undefined ? Math.floor(finalStat.size) : -1;
+      if (finalSize !== totalSize) {
+        await markUnsupportedAndThrow("fallback-final-size-mismatch", 0);
+      }
+    } catch (error) {
+      if (error instanceof UploadResumableUnsupportedError) throw error;
+      uploadLog("warn", "upload.fallback-verify", {
+        remotePath,
+        targetPath: remotePath,
+        errorCategory: "network",
+        message: errorMessage(error),
+      });
+      throw error;
+    }
+  };
+
+  try {
+    await backend.move(tempPath, remotePath, { overwrite: true });
+  } catch (moveError) {
+    uploadLog("warn", "upload.move-fallback", {
+      remotePath,
+      tempPath,
+      reason: errorMessage(moveError),
+      action: "direct-chunk-upload",
+    });
+    await uploadDirectlyToFinalPath();
+    await deleteTemp("move-fallback-complete");
+    uploadLog("info", "upload.finalize", {
+      remotePath,
+      tempPath,
+      outcome: "fallback-direct",
+      totalSize,
+      totalDurationMs: now() - startTime,
+    });
+    reportProgress(totalSize);
+    return;
+  }
   await deleteUploadMeta(metaPath);
   uploadLog("info", "upload.finalize", {
     remotePath,

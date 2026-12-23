@@ -903,6 +903,10 @@ function canUseRemoteFileManifest(
     if (!entry && (needsRemoteBook || needsRemoteCover)) return false;
     if (entry && needsRemoteBook && !entry.filePath) return false;
     if (entry && needsRemoteCover && !entry.coverPath) return false;
+    // A stale manifest can point at an old title folder after a previous
+    // migration/upload whose manifest save failed. Falling back to a remote
+    // scan finds the actual folder instead of re-uploading existing files.
+    if (entry && entry.folderName !== info.expectedFolderName) return false;
   }
   return true;
 }
@@ -1060,16 +1064,27 @@ async function migrateBookRemoteState(
     if (existingFolderName !== info.expectedFolderName) {
       // Title changed (or sanitized form changed): rename folder by moving every child.
       const oldDir = `${REMOTE_BOOKS_ROOT}/${existingFolderName}`;
-      let oldFiles: RemoteFile[] = [];
+      let oldFiles: RemoteFile[] | null = null;
       try {
         oldFiles = await backend.listDir(oldDir);
       } catch (e) {
         console.warn(`[Sync] Failed to list old book folder ${oldDir}:`, e);
       }
-      for (const f of oldFiles) {
-        if (f.isDirectory) continue;
+      // Never delete the old folder unless every child was safely moved (or
+      // already exists at its new path). Deleting it after failed MOVEs would
+      // destroy the only remote copy of books/covers the user may not have
+      // locally (regression observed when reverse proxies rejected MOVE 502).
+      let oldDirSafeToDelete = oldFiles !== null;
+      for (const f of oldFiles ?? []) {
+        if (f.isDirectory) {
+          oldDirSafeToDelete = false;
+          continue;
+        }
         const ext = getExt(f.name);
-        if (!ext) continue;
+        if (!ext) {
+          oldDirSafeToDelete = false;
+          continue;
+        }
         const cover = isCoverFileName(f.name);
         const target = cover ? buildBookRemoteCover(book, ext) : buildBookRemoteFile(book, ext);
         try {
@@ -1083,7 +1098,11 @@ async function migrateBookRemoteState(
           }
         } catch (e) {
           console.warn(`[Sync] Folder-rename MOVE failed for ${book.id} (${f.name}):`, e);
-          if (await backend.exists(target)) {
+          let targetExists = false;
+          try {
+            targetExists = await backend.exists(target);
+          } catch {}
+          if (targetExists) {
             try {
               await backend.delete(`${oldDir}/${f.name}`);
             } catch {}
@@ -1094,15 +1113,23 @@ async function migrateBookRemoteState(
               fileAtNew = true;
               if (isPositiveFiniteNumber(f.size)) fileSize = f.size;
             }
+          } else {
+            oldDirSafeToDelete = false;
           }
         }
       }
-      try {
-        await backend.delete(oldDir);
-      } catch {}
-      // Update in-memory map so orphan cleanup downstream doesn't see this as unknown.
-      listings.bookDirByBookId.delete(book.id);
-      listings.bookDirByBookId.set(book.id, info.expectedFolderName);
+      if (oldDirSafeToDelete) {
+        try {
+          await backend.delete(oldDir);
+        } catch {}
+        // Update in-memory map so orphan cleanup downstream doesn't see this as unknown.
+        listings.bookDirByBookId.delete(book.id);
+        listings.bookDirByBookId.set(book.id, info.expectedFolderName);
+      } else {
+        console.warn(
+          `[Sync] Keeping old book folder ${oldDir} because not all files could be migrated`,
+        );
+      }
     } else {
       if (listings.source === "manifest") {
         fileAtNew = listings.filePathByBookId.get(book.id) === info.remoteFilePath;

@@ -182,6 +182,11 @@ describe("resumable upload", () => {
 
     const tempPath = rangeCalls[0].tempPath;
     expect(tempPath.startsWith(`${REMOTE_UPLOAD_TEMP_DIR}/`)).toBe(true);
+    // Remote temp paths must not contain dot-prefixed segments; common WebDAV
+    // vhosts deny hidden paths, so partial uploads would fail with 403.
+    expect(REMOTE_UPLOAD_TEMP_DIR.split("/").some((segment) => segment.startsWith("."))).toBe(
+      false,
+    );
     expect(rangeCalls.map((call) => [call.offset, call.length, call.totalBytes])).toEqual([
       [0, 4, 12],
       [4, 4, 12],
@@ -191,6 +196,62 @@ describe("resumable upload", () => {
     expect(Array.from(remoteFiles.get(REMOTE_PATH) ?? [])).toEqual(Array.from(content));
     expect(remoteFiles.has(tempPath)).toBe(false);
     expect(progress[progress.length - 1]).toEqual([12, 12]);
+  });
+
+  it("falls back to direct chunked upload when WebDAV MOVE fails", async () => {
+    const content = fileContent(12);
+    localFiles.set(LOCAL_PATH, content);
+    const { backend, rangeCalls, moveCalls } = createUploadBackend({
+      onMove: async () => {
+        throw new Error("WebDAV MOVE failed: 502 Bad Gateway");
+      },
+    });
+    const progress: Array<[number, number]> = [];
+
+    await uploadRemoteFileResumable(backend, REMOTE_PATH, LOCAL_PATH, {
+      chunkSize: 4,
+      retryBaseDelayMs: 0,
+      onProgress: (loaded, total) => progress.push([loaded, total]),
+    });
+
+    const tempPath = rangeCalls[0].tempPath;
+    expect(moveCalls).toHaveLength(1);
+    expect(rangeCalls.slice(0, 3).every((call) => call.tempPath === tempPath)).toBe(true);
+    expect(
+      rangeCalls.slice(3).map((call) => [call.tempPath, call.offset, call.length, call.totalBytes]),
+    ).toEqual([
+      [REMOTE_PATH, 0, 4, 12],
+      [REMOTE_PATH, 4, 4, 12],
+      [REMOTE_PATH, 8, 4, 12],
+    ]);
+    expect(remoteFiles.has(tempPath)).toBe(false);
+    expect(Array.from(remoteFiles.get(REMOTE_PATH) ?? [])).toEqual(Array.from(content));
+    expect(progress[progress.length - 1]).toEqual([12, 12]);
+  });
+
+  it("reports unsupported and cleans temp when MOVE fails and direct partial PUT is rejected", async () => {
+    const content = fileContent(12);
+    localFiles.set(LOCAL_PATH, content);
+    const { backend, deleteCalls } = createUploadBackend({
+      onMove: async () => {
+        throw new Error("WebDAV MOVE failed: 502 Bad Gateway");
+      },
+      handler: async (targetPath) => {
+        if (targetPath === REMOTE_PATH) return { status: 405 };
+        const source = localFiles.get(LOCAL_PATH) as Uint8Array;
+        remoteFiles.set(targetPath, source.slice(0, 4));
+        return { status: 201 };
+      },
+    });
+
+    await expect(
+      uploadRemoteFileResumable(backend, REMOTE_PATH, LOCAL_PATH, {
+        chunkSize: 4,
+        retryBaseDelayMs: 0,
+      }),
+    ).rejects.toBeInstanceOf(UploadResumableUnsupportedError);
+
+    expect(deleteCalls.some((path) => path.startsWith(REMOTE_UPLOAD_TEMP_DIR))).toBe(true);
   });
 
   it("resumes from the remote temp file size recorded in local metadata", async () => {

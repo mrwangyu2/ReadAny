@@ -591,6 +591,157 @@ describe("sync-files", () => {
       expect(backend.putJSON).not.toHaveBeenCalledWith(REMOTE_FILE_MANIFEST, expect.anything());
     });
 
+    it("keeps the old remote folder when folder-rename MOVE fails", async () => {
+      mockSelect.mockResolvedValue([
+        {
+          id: "book-1",
+          file_path: "books/book-1.epub",
+          file_hash: "h1",
+          cover_url: "covers/book-1.jpg",
+          title: "New Title",
+        },
+      ]);
+
+      mockAdapter.fileExists.mockResolvedValue(true);
+
+      const oldDirName = "Old Title-book-1";
+      const oldDirPath = `${REMOTE_BOOKS_ROOT}/${oldDirName}`;
+      const oldFolderEntry: RemoteFile = {
+        name: oldDirName,
+        path: oldDirPath,
+        size: 0,
+        lastModified: 0,
+        isDirectory: true,
+      };
+      const oldFiles: RemoteFile[] = [
+        {
+          name: "Old Title.epub",
+          path: `${oldDirPath}/Old Title.epub`,
+          size: 100,
+          lastModified: 1000,
+          isDirectory: false,
+        },
+        {
+          name: "Old Title.jpg",
+          path: `${oldDirPath}/Old Title.jpg`,
+          size: 50,
+          lastModified: 1000,
+          isDirectory: false,
+        },
+      ];
+
+      const backend = createMockBackend({
+        listDir: vi.fn().mockImplementation(async (path: string) => {
+          if (path === REMOTE_BOOKS_ROOT) return [oldFolderEntry];
+          if (path === oldDirPath) return oldFiles;
+          return [];
+        }),
+        move: vi.fn().mockRejectedValue(new Error("WebDAV MOVE failed: 502 Bad Gateway")),
+        exists: vi.fn().mockResolvedValue(false),
+        delete: vi.fn().mockResolvedValue(undefined),
+      });
+
+      await syncFiles(backend);
+
+      expect(backend.delete).not.toHaveBeenCalledWith(oldDirPath);
+      expect(backend.delete).not.toHaveBeenCalledWith(`${oldDirPath}/Old Title.epub`);
+      expect(backend.delete).not.toHaveBeenCalledWith(`${oldDirPath}/Old Title.jpg`);
+    });
+
+    it("keeps the old remote folder when listing it fails during rename", async () => {
+      mockSelect.mockResolvedValue([
+        {
+          id: "book-1",
+          file_path: "books/book-1.epub",
+          file_hash: "h1",
+          cover_url: null,
+          title: "New Title",
+        },
+      ]);
+      mockAdapter.fileExists.mockResolvedValue(true);
+
+      const oldDirName = "Old Title-book-1";
+      const oldDirPath = `${REMOTE_BOOKS_ROOT}/${oldDirName}`;
+      const oldFolderEntry: RemoteFile = {
+        name: oldDirName,
+        path: oldDirPath,
+        size: 0,
+        lastModified: 0,
+        isDirectory: true,
+      };
+
+      const backend = createMockBackend({
+        listDir: vi.fn().mockImplementation(async (path: string) => {
+          if (path === REMOTE_BOOKS_ROOT) return [oldFolderEntry];
+          if (path === oldDirPath) throw new Error("network error while listing old folder");
+          return [];
+        }),
+        delete: vi.fn().mockResolvedValue(undefined),
+      });
+
+      await syncFiles(backend);
+
+      expect(backend.delete).not.toHaveBeenCalledWith(oldDirPath);
+    });
+
+    it("falls back to remote scan when the manifest points to a stale title folder", async () => {
+      mockSelect.mockResolvedValue([
+        {
+          id: "book-1",
+          file_path: "books/book-1.epub",
+          file_hash: "h1",
+          cover_url: null,
+          title: "New Title",
+        },
+      ]);
+      mockAdapter.fileExists.mockResolvedValue(false);
+
+      const newDirName = "New Title-book-1";
+      const newDirPath = `${REMOTE_BOOKS_ROOT}/${newDirName}`;
+      const remoteBookDirs: RemoteFile[] = [
+        {
+          name: newDirName,
+          path: newDirPath,
+          size: 0,
+          lastModified: 0,
+          isDirectory: true,
+        },
+      ];
+      const folderContents: RemoteFile[] = [
+        {
+          name: "New Title.epub",
+          path: `${newDirPath}/New Title.epub`,
+          size: 100,
+          lastModified: 1000,
+          isDirectory: false,
+        },
+      ];
+
+      const backend = createMockBackend({
+        getJSON: vi.fn().mockResolvedValue({
+          version: 1,
+          generatedAt: 1000,
+          books: {
+            "book-1": {
+              folderName: "Old Title-book-1",
+              filePath: `${REMOTE_BOOKS_ROOT}/Old Title-book-1/Old Title.epub`,
+            },
+          },
+        }),
+        listDir: vi.fn().mockImplementation(async (path: string) => {
+          if (path === REMOTE_BOOKS_ROOT) return remoteBookDirs;
+          if (path === newDirPath) return folderContents;
+          return [];
+        }),
+      });
+
+      const result = await syncFiles(backend, undefined, { downloadRemoteBooks: true });
+
+      expect(result.filesDownloaded).toBe(1);
+      expect(backend.get).toHaveBeenCalledWith(`${newDirPath}/New Title.epub`);
+      expect(backend.put).not.toHaveBeenCalled();
+    });
+
     it("renames the book folder when the title has changed", async () => {
       mockSelect.mockResolvedValue([
         {

@@ -14,6 +14,7 @@ import {
 import { debouncedSave, loadFromFS } from "@readany/core/stores/persist";
 import { useVectorModelStore } from "@readany/core/stores/vector-model-store";
 import type { Book, BookGroup, LibraryFilter, SortField, SortOrder } from "@readany/core/types";
+import { deriveBookTitleFromFileName } from "@readany/core/utils";
 import { create } from "zustand";
 
 interface EpubMeta {
@@ -405,7 +406,7 @@ async function restoreDeletedDesktopBook(bookId: string, filePath: string): Prom
     umd: "umd",
   };
   const format: Book["format"] = formatMap[ext] || "epub";
-  let title = originalBook.meta.title || fileName.replace(/\.\w+$/i, "") || "Untitled";
+  let title = originalBook.meta.title || deriveBookTitleFromFileName(fileName);
   let author = originalBook.meta.author || "";
   let coverUrl = originalBook.meta.coverUrl;
   let fileHash: string | undefined;
@@ -585,7 +586,7 @@ async function inspectDeletedDesktopBookCandidate(
     umd: "umd",
   };
   const format: Book["format"] = formatMap[ext] || "epub";
-  let title = fileName.replace(/\.\w+$/i, "") || originalBook.meta.title || "Untitled";
+  let title = deriveBookTitleFromFileName(fileName) || originalBook.meta.title || "Untitled";
   let author = "";
   let fileHash: string | undefined;
 
@@ -890,7 +891,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
             umd: "umd",
           };
           const format: Book["format"] = formatMap[ext] || "epub";
-          let title = fileName.replace(/\.\w+$/i, "") || "Untitled";
+          let title = deriveBookTitleFromFileName(fileName);
           let author = "";
           let coverUrl: string | undefined;
           let fileHash: string | undefined;

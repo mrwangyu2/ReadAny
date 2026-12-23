@@ -75,7 +75,11 @@
     "returnToOriginal": "Revenir à la position d'avant la recherche ?",
     "searchComplete": "Recherche terminée",
     "unknownBook": "Livre sans titre",
-    "viewNote": "Voir la note"
+    "viewNote": "Voir la note",
+    "pagesPerScreen": "Pages par écran",
+    "pagesPerScreenDesc": "Dispose automatiquement plusieurs pages selon la taille de l'écran",
+    "pagesPerScreenAuto": "Auto",
+    "pagesPerScreenCount": "{{count}} pages"
   },
   "bookmarks": {
     "title": "Signets",

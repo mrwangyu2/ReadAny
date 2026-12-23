@@ -50,6 +50,7 @@ const defaultReadSettings: ReadSettings = {
   useBookFonts: true,
   viewMode: "paginated",
   paginatedLayout: "double",
+  fixedLayoutPagesPerScreen: "auto",
   pageMargin: 40,
   paragraphSpacing: 16,
   showTopTitleProgress: true,

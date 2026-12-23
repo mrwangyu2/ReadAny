@@ -200,6 +200,7 @@
     let currentViewMode = 'paginated';
     let currentSectionUsesVerticalWriting = false;
     let currentPaginatedLayout = 'double';
+    let currentFixedLayoutPagesPerScreen = 'auto';
     let currentFontSize = 16;
     let currentLineHeight = 1.6;
     let currentParagraphSpacing = 8;
@@ -282,14 +283,28 @@
       }, delay == null ? 100 : delay);
     }
 
+    function normalizeFixedLayoutPagesPerScreen(value) {
+      if (value === 'auto') return 'auto';
+      const parsed = Number.parseInt(value, 10);
+      if (!Number.isFinite(parsed) || parsed < 1) return 'auto';
+      return Math.min(4, parsed);
+    }
+
     function applyFixedLayoutRendererSettings(renderer, paginatedLayout) {
       if (!renderer) return;
       const layout = paginatedLayout === 'single' ? 'single' : 'double';
-      const spreadMode = layout === 'single' ? 'none' : 'auto';
-      const zoomMode = layout === 'single' ? 'fit-width' : 'fit-page';
+      const pagesPerScreen = normalizeFixedLayoutPagesPerScreen(currentFixedLayoutPagesPerScreen);
+      currentFixedLayoutPagesPerScreen = pagesPerScreen;
+      const spreadMode = 'none';
 
       renderer.setAttribute('spread', spreadMode);
-      renderer.setAttribute('zoom', zoomMode);
+      renderer.setAttribute(
+        'stack-pages',
+        pagesPerScreen === 'auto' ? 'auto' : String(pagesPerScreen),
+      );
+      if (!pagesPerScreen) {
+        renderer.setAttribute('zoom', layout === 'single' ? 'fit-width' : 'fit-page');
+      }
 
       const host = renderer.closest && renderer.closest('foliate-view');
       if (host && host.book && host.book.rendition) {
@@ -1762,6 +1777,15 @@
               ? msg.paginatedLayout
               : currentPaginatedLayout;
           currentPaginatedLayout = paginatedLayout;
+          if (msg.fixedLayoutPagesPerScreen !== undefined) {
+            currentFixedLayoutPagesPerScreen = normalizeFixedLayoutPagesPerScreen(
+              msg.fixedLayoutPagesPerScreen,
+            );
+          } else if (msg.settings && msg.settings.fixedLayoutPagesPerScreen !== undefined) {
+            currentFixedLayoutPagesPerScreen = normalizeFixedLayoutPagesPerScreen(
+              msg.settings.fixedLayoutPagesPerScreen,
+            );
+          }
           applyFixedLayoutRendererSettings(renderer, currentPaginatedLayout);
         }
 
@@ -1851,6 +1875,11 @@
       }
       if (settings.verticalTapPageTurn !== undefined) {
         currentVerticalTapPageTurn = settings.verticalTapPageTurn === true;
+      }
+      if (settings.fixedLayoutPagesPerScreen !== undefined) {
+        currentFixedLayoutPagesPerScreen = normalizeFixedLayoutPagesPerScreen(
+          settings.fixedLayoutPagesPerScreen,
+        );
       }
       // PDF pages are fixed-layout canvases. Reader font, line-height, custom
       // font and paragraph-spacing rules would move the transparent text layer

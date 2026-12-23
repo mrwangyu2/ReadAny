@@ -439,10 +439,12 @@ function DesktopWebDavImportBrowserDialog({
         });
 
         const bytes = await service.downloadFile(entry.relativePath);
-        const tempPath = await join(
-          workspace,
-          `readany-webdav-${Date.now()}-${index}-${sanitizeFilename(entry.name)}`,
-        );
+        // Keep the original filename inside a unique temp directory: importBooks
+        // derives the book title from the basename, so prefixing the file itself
+        // with "readany-webdav-..." leaked that prefix into library titles.
+        const itemDir = await join(workspace, `readany-webdav-${Date.now()}-${index}`);
+        await mkdir(itemDir, { recursive: true });
+        const tempPath = await join(itemDir, sanitizeFilename(entry.name));
         await writeFile(tempPath, bytes);
         tempPaths.push(tempPath);
       }
@@ -457,6 +459,13 @@ function DesktopWebDavImportBrowserDialog({
       paths.map(async (path) => {
         try {
           await remove(path);
+        } catch {
+          // best effort cleanup
+        }
+        try {
+          const separator = path.includes("\\") ? "\\" : "/";
+          const parent = path.slice(0, path.lastIndexOf(separator));
+          if (parent) await remove(parent);
         } catch {
           // best effort cleanup
         }
