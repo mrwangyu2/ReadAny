@@ -232,7 +232,7 @@ export async function uploadRemoteFileResumable(
     meta = null;
   }
 
-  const statFile = backend.statFile;
+  const statFile = backend.statFile?.bind(backend);
   if (!statFile) {
     throw new UploadResumableUnsupportedError("Backend cannot stat remote files for resume");
   }

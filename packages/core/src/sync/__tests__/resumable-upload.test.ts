@@ -340,6 +340,59 @@ describe("resumable upload", () => {
     expect(localFiles.has(metaPath)).toBe(true);
   });
 
+  it("keeps backend method binding when statFile/move call other instance methods", async () => {
+    const content = fileContent(12);
+    localFiles.set(LOCAL_PATH, content);
+
+    class ThisAwareBackend implements ResumableUploadBackend {
+      type = "webdav" as const;
+      private readonly remote = remoteFiles;
+
+      async statFile(path: string): Promise<RemoteFileMetadata | null> {
+        const data = this.remote.get(path);
+        return data ? { size: data.length } : null;
+      }
+
+      async uploadFileRange(
+        tempPath: string,
+        localPath: string,
+        rangeOptions: UploadFileRangeOptions,
+      ): Promise<UploadFileRangeResult> {
+        const source = localFiles.get(localPath);
+        if (!source) throw new Error(`ENOENT: ${localPath}`);
+        const chunk = source.slice(rangeOptions.offset, rangeOptions.offset + rangeOptions.length);
+        const existing = this.remote.get(tempPath) ?? new Uint8Array();
+        if (rangeOptions.offset > 0) {
+          const merged = new Uint8Array(rangeOptions.offset + chunk.length);
+          merged.set(existing.slice(0, rangeOptions.offset), 0);
+          merged.set(chunk, rangeOptions.offset);
+          this.remote.set(tempPath, merged);
+        } else {
+          this.remote.set(tempPath, chunk.slice());
+        }
+        return { status: 201 };
+      }
+
+      async move(from: string, to: string): Promise<void> {
+        const data = this.remote.get(from);
+        if (!data) throw new Error(`remote move source missing: ${from}`);
+        this.remote.set(to, data.slice());
+        this.remote.delete(from);
+      }
+
+      async delete(path: string): Promise<void> {
+        this.remote.delete(path);
+      }
+    }
+
+    await uploadRemoteFileResumable(new ThisAwareBackend(), REMOTE_PATH, LOCAL_PATH, {
+      chunkSize: 4,
+      retryBaseDelayMs: 0,
+    });
+
+    expect(Array.from(remoteFiles.get(REMOTE_PATH) ?? [])).toEqual(Array.from(content));
+  });
+
   it("removes stale remote temp files when no local metadata exists", async () => {
     const content = fileContent(8);
     localFiles.set(LOCAL_PATH, content);
