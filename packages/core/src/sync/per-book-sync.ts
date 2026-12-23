@@ -535,6 +535,55 @@ async function applyBookFile(
   return applied;
 }
 
+/**
+ * Apply a merged profile file (tags / book_tags / book_groups / skills) back
+ * into the local database. Mirrors applyBookFile: remote tombstones are
+ * honoured first, then rows newer than the local copy are upserted.
+ *
+ * Without this step the profile tables are upload-only: the merged file reaches
+ * the remote, but a second device never writes the rows into its own DB, so
+ * groups/tags/skills never appear there.
+ */
+async function applyProfileFile(
+  db: Awaited<ReturnType<typeof getDB>>,
+  table: string,
+  file: ProfileSyncFile,
+  forceApply: boolean,
+  deviceId: string,
+): Promise<number> {
+  let applied = 0;
+  await withDatabaseLockRetry(async () => {
+    await ensureNoTransaction();
+
+    applied += await applyTombstoneMap(db, table, file.deleted, undefined, forceApply, deviceId);
+
+    for (const item of file.rows ?? []) {
+      try {
+        const rows = await db.select<{ updated_at: number }>(
+          `SELECT updated_at FROM ${table} WHERE id = ?`,
+          [String(item.id)],
+        );
+        const state = rows[0]
+          ? { timestamp: Number(rows[0].updated_at ?? 0), deletedAt: null }
+          : undefined;
+        if (forceApply || shouldApplyRemoteRecord(item, "updated_at", state)) {
+          await upsertRecord(db, table, item, "id");
+          applied++;
+        }
+      } catch (error) {
+        if (isForeignKeyConstraintError(error)) {
+          console.warn(
+            `[PerBookSync] Skipping orphaned ${table}/${String(item.id)}: ${String(error)}`,
+          );
+        } else {
+          throw error;
+        }
+      }
+    }
+  }, "apply profile file");
+  return applied;
+}
+
 async function getMetadata(key: string): Promise<string | null> {
   const db = await getDB();
   try {
@@ -912,14 +961,26 @@ export async function runPerBookSync(
       }
     }
 
-    // 7. Profile files — one uniform single-table file per table
+    // 7. Profile files — one uniform single-table file per table.
+    // Both directions must run: merge + push when writing, merge + apply when
+    // receiving. The apply half is what makes groups/tags/skills show up on a
+    // second device (see applyProfileFile).
     console.log("[PBT] phase7 profile receiveOnly=", receiveOnly);
-    if (!receiveOnly) {
-      progress("同步标签与技能...");
+    {
       const profileTables = ["tags", "book_tags", "book_groups", "skills"];
+      if (!receiveOnly) progress("同步标签与技能...");
       for (const table of profileTables) {
         const path = `${PROFILE_DIR}/${table}.json`;
         const remote = await backend.getJSON<ProfileSyncFile>(path);
+
+        if (receiveOnly) {
+          if (remote) {
+            changes += await applyProfileFile(db, table, remote, forceApply, deviceId);
+          }
+          await sleep(0);
+          continue;
+        }
+
         const localRows = await tableRows(db, table);
         const rows = mergeItemRows(localRows, remote?.rows, "updated_at");
         const localDeleted = await tableTombstones(db, table);
@@ -932,6 +993,7 @@ export async function runPerBookSync(
         };
         await backend.putJSON(path, file);
         changes += rows.length;
+        await applyProfileFile(db, table, file, forceApply, deviceId);
         await sleep(0);
       }
     }

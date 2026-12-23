@@ -572,4 +572,42 @@ describe("runPerBookSync (per-book cloud engine)", () => {
     const reads = backend.jsonReads.filter((p) => p === "/readany/sync/chat/2026-09-05.json");
     expect(reads).toHaveLength(1);
   });
+
+  it("applies remote profile rows into the local DB so groups reach a second device", async () => {
+    const backend = new FakeBackend({
+      "/readany/sync/index.json": { schemaVersion: 2, updatedAt: T2, books: {}, threads: {} },
+      "/readany/sync/profile/book_groups.json": {
+        schemaVersion: 1,
+        rows: [
+          { id: "group-1", name: "镖人", created_at: T1, updated_at: T2 },
+          { id: "group-2", name: "红楼梦连环画", created_at: T1, updated_at: T2 },
+        ],
+        updatedAt: T2,
+      },
+    });
+
+    const result = await runPerBookSync(backend);
+
+    expect(result.success).toBe(true);
+    expect(db.table("book_groups").get("group-1")?.name).toBe("镖人");
+    expect(db.table("book_groups").get("group-2")?.name).toBe("红楼梦连环画");
+  });
+
+  it("applies remote profile rows in receiveOnly mode without pushing them back", async () => {
+    const backend = new FakeBackend({
+      "/readany/sync/index.json": { schemaVersion: 2, updatedAt: T2, books: {}, threads: {} },
+      "/readany/sync/profile/tags.json": {
+        schemaVersion: 1,
+        rows: [{ id: "tag-1", name: "科幻", created_at: T1, updated_at: T2 }],
+        updatedAt: T2,
+      },
+    });
+
+    await runPerBookSync(backend, undefined, { receiveOnly: true });
+
+    expect(db.table("tags").get("tag-1")?.name).toBe("科幻");
+    expect((backend.files.get("/readany/sync/profile/tags.json") as { updatedAt: number }).updatedAt).toBe(
+      T2,
+    );
+  });
 });
