@@ -4,47 +4,45 @@ import type { Book } from "@readany/core/types";
 import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert } from "react-native";
+import { SerialDownloadQueue } from "./download-queue";
 
 interface UseBookDownloadOptions {
   loadBooks: () => Promise<void>;
   onSuccess: (bookId: string) => void;
 }
 
+function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
 export function useBookDownload({ loadBooks, onSuccess }: UseBookDownloadOptions) {
   const { t } = useTranslation();
-  const [downloadingBookId, setDownloadingBookId] = useState<string | null>(null);
-  const [downloadingBookTitle, setDownloadingBookTitle] = useState("");
-  const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
-  const activeControllerRef = useRef<DownloadControl | null>(null);
+  // Book downloads run through a single serial queue: only one book transfers
+  // at a time, and progress/controllers are keyed by book id so cards never
+  // display another book's progress. Waiting books render a queued state until
+  // their turn starts.
+  const [downloadProgressByBookId, setDownloadProgressByBookId] = useState<
+    Record<string, DownloadProgress>
+  >({});
+  const [activeDownloadBookIds, setActiveDownloadBookIds] = useState<Record<string, boolean>>({});
+  const [queuedDownloadBookIds, setQueuedDownloadBookIds] = useState<Record<string, boolean>>({});
+  const activeControllersRef = useRef<Map<string, DownloadControl>>(new Map());
 
-  const pauseDownload = useCallback(() => {
-    activeControllerRef.current?.pause();
-  }, []);
-
-  const cancelDownload = useCallback(() => {
-    activeControllerRef.current?.cancel();
-  }, []);
-
-  const downloadBook = useCallback(
-    async (book: Book) => {
-      const bookTitle = book.meta.title || "未知书籍";
-      setDownloadingBookId(book.id);
-      setDownloadingBookTitle(bookTitle);
-      setDownloadProgress(null);
+  const runDownload = useCallback(
+    async (book: Book): Promise<boolean> => {
       let controller: DownloadControl | null = null;
-
       try {
         const { createDownloadController, downloadBookFile } = await import("@readany/core/sync");
         controller = createDownloadController();
-        activeControllerRef.current = controller;
+        const activeController = controller;
+        activeControllersRef.current.set(book.id, activeController);
         const { useSyncStore } = await import("@readany/core/stores/sync-store");
-        const { updateBook } = await import("@readany/core/db/database");
 
         const syncStore = useSyncStore.getState();
         if (!syncStore.config) {
-          setDownloadingBookId(null);
-          setDownloadingBookTitle("");
-          setDownloadProgress(null);
           Alert.alert(t("common.error", "错误"), t("library.syncNotConfigured", "请先配置同步"));
           return false;
         }
@@ -54,9 +52,6 @@ export function useBookDownload({ loadBooks, onSuccess }: UseBookDownloadOptions
           syncStore.config.type === "webdav" ? "sync_webdav_password" : "sync_s3_secret_key";
         const password = await platform.kvGetItem(secretKey);
         if (!password) {
-          setDownloadingBookId(null);
-          setDownloadingBookTitle("");
-          setDownloadProgress(null);
           Alert.alert(
             t("common.error", "错误"),
             t("library.passwordNotFound", "未找到同步密码，请重新配置"),
@@ -64,8 +59,17 @@ export function useBookDownload({ loadBooks, onSuccess }: UseBookDownloadOptions
           return false;
         }
 
-        await updateBook(book.id, { syncStatus: "downloading" });
-        await loadBooks();
+        // Update the live store immediately (which also persists the DB/cache)
+        // instead of calling loadBooks(): loadBooks() briefly restores the old
+        // FS cache first, which made cards flash between stale and new status.
+        // Keep the queued flag until this synchronous store update lands so the
+        // card transitions directly from "waiting" to "downloading".
+        const { useLibraryStore } = await import("@/stores/library-store");
+        const updatePromise = useLibraryStore
+          .getState()
+          .updateBook(book.id, { syncStatus: "downloading" });
+        setQueuedDownloadBookIds((prev) => omitKey(prev, book.id));
+        await updatePromise;
 
         const { createSyncBackend } = await import("@readany/core/sync/sync-backend-factory");
         const backend = createSyncBackend(syncStore.config, password);
@@ -75,9 +79,11 @@ export function useBookDownload({ loadBooks, onSuccess }: UseBookDownloadOptions
           book.id,
           book.filePath,
           (progress) => {
-            setDownloadProgress(progress);
+            // Ignore callbacks from a superseded/cleared download for this book.
+            if (activeControllersRef.current.get(book.id) !== activeController) return;
+            setDownloadProgressByBookId((prev) => ({ ...prev, [book.id]: progress }));
           },
-          { signal: controller.signal },
+          { signal: activeController.signal },
         );
         await loadBooks();
 
@@ -123,24 +129,75 @@ export function useBookDownload({ loadBooks, onSuccess }: UseBookDownloadOptions
         return true;
       } catch (err) {
         console.error("Download failed:", err);
+        try {
+          const { useLibraryStore } = await import("@/stores/library-store");
+          const current = useLibraryStore
+            .getState()
+            .books.find((candidate) => candidate.id === book.id);
+          if (current?.syncStatus === "downloading") {
+            await useLibraryStore.getState().updateBook(book.id, { syncStatus: "remote" });
+          }
+        } catch {}
         Alert.alert(t("common.error", "错误"), t("library.downloadFailed", "下载失败，请重试"));
         return false;
       } finally {
-        if (controller && activeControllerRef.current === controller) {
-          activeControllerRef.current = null;
+        if (controller && activeControllersRef.current.get(book.id) === controller) {
+          activeControllersRef.current.delete(book.id);
         }
-        setDownloadingBookId(null);
-        setDownloadingBookTitle("");
-        setDownloadProgress(null);
       }
     },
     [loadBooks, onSuccess, t],
   );
+  const runDownloadRef = useRef(runDownload);
+  runDownloadRef.current = runDownload;
+
+  const queueRef = useRef<SerialDownloadQueue<Book> | null>(null);
+  if (!queueRef.current) {
+    queueRef.current = new SerialDownloadQueue<Book>({
+      run: (book) => runDownloadRef.current(book),
+      onQueued: (bookId) => setQueuedDownloadBookIds((prev) => ({ ...prev, [bookId]: true })),
+      onStart: (bookId) => {
+        setActiveDownloadBookIds((prev) => ({ ...prev, [bookId]: true }));
+        setDownloadProgressByBookId((prev) => omitKey(prev, bookId));
+      },
+      onFinish: (bookId) => {
+        setQueuedDownloadBookIds((prev) => omitKey(prev, bookId));
+        setActiveDownloadBookIds((prev) => omitKey(prev, bookId));
+        setDownloadProgressByBookId((prev) => omitKey(prev, bookId));
+      },
+      onCancelQueued: (bookId) => {
+        setQueuedDownloadBookIds((prev) => omitKey(prev, bookId));
+      },
+      onError: (bookId, error) => {
+        console.error(`[useBookDownload] Queued download failed for ${bookId}:`, error);
+      },
+    });
+  }
+
+  const pauseDownload = useCallback((bookId: string) => {
+    activeControllersRef.current.get(bookId)?.pause();
+  }, []);
+
+  const cancelDownload = useCallback((bookId: string) => {
+    const controller = activeControllersRef.current.get(bookId);
+    if (controller) {
+      controller.cancel();
+      return;
+    }
+    // Queued (not yet started) books are removed directly from the queue.
+    queueRef.current?.cancelQueued(bookId);
+  }, []);
+
+  const downloadBook = useCallback(async (book: Book): Promise<boolean> => {
+    const queue = queueRef.current;
+    if (!queue) return false;
+    return queue.enqueue(book.id, book);
+  }, []);
 
   return {
-    downloadingBookId,
-    downloadingBookTitle,
-    downloadProgress,
+    activeDownloadBookIds,
+    queuedDownloadBookIds,
+    downloadProgressByBookId,
     downloadBook,
     pauseDownload,
     cancelDownload,

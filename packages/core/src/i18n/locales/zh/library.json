@@ -192,6 +192,7 @@
     "remote": "需下载",
     "downloading": "下载中",
     "downloadResuming": "续传中",
+    "downloadQueued": "等待下载",
     "downloadPaused": "已暂停",
     "downloadPausedResume": "下载已暂停，已保留进度，可继续下载",
     "downloadEta": "剩余约 {{eta}}",

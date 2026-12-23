@@ -59,6 +59,7 @@ interface BookCardProps {
   isQueued?: boolean;
   vectorProgress?: { status: string; processedChunks: number; totalChunks: number } | null;
   downloadProgress?: DownloadProgress | null;
+  isDownloadQueued?: boolean;
   onPauseDownload?: () => void;
   onCancelDownload?: () => void;
   cardWidth?: number;
@@ -79,6 +80,7 @@ export const BookCard = memo(function BookCard({
   isQueued,
   vectorProgress,
   downloadProgress,
+  isDownloadQueued = false,
   onPauseDownload,
   onCancelDownload,
   cardWidth = 96,
@@ -347,43 +349,48 @@ export const BookCard = memo(function BookCard({
           )}
 
           {/* Remote status overlay (on-demand download) */}
-          {book.syncStatus === "remote" && (
+          {book.syncStatus === "remote" && !isDownloadQueued && (
             <View style={s.remoteOverlay}>
               <Text style={s.remoteOverlayText}>{t("home.remote", "需下载")}</Text>
             </View>
           )}
 
-          {/* Downloading status overlay */}
-          {book.syncStatus === "downloading" && (
+          {/* Downloading / queued status overlay */}
+          {(book.syncStatus === "downloading" || isDownloadQueued) && (
             <View style={s.downloadingOverlay}>
-              <AnimatedLoader />
+              {isDownloadQueued ? (
+                <ClockIcon size={20} color="#fff" />
+              ) : (
+                <AnimatedLoader />
+              )}
               <Text style={s.downloadingOverlayText} numberOfLines={1}>
-                {dlTitle}
-                {dlPct !== null ? ` ${dlPct}%` : ""}
+                {isDownloadQueued
+                  ? t("home.downloadQueued", "等待下载")
+                  : `${dlTitle}${dlPct !== null ? ` ${dlPct}%` : ""}`}
               </Text>
-              {dlPct !== null && (
+              {!isDownloadQueued && dlPct !== null && (
                 <View style={s.downloadProgressTrack}>
                   <View style={[s.downloadProgressFill, { width: `${dlPct}%` }]} />
                 </View>
               )}
-              {downloadProgress && (
+              {!isDownloadQueued && downloadProgress && (
                 <Text style={s.downloadingOverlayMeta} numberOfLines={1}>
                   {dlBytesText}
                 </Text>
               )}
-              {downloadProgress && downloadProgress.phase !== "paused" && (
+              {!isDownloadQueued && downloadProgress && downloadProgress.phase !== "paused" && (
                 <Text style={s.downloadingOverlayMeta} numberOfLines={1}>
                   {dlSpeedText}
                 </Text>
               )}
-              {dlEtaText.length > 0 && (
+              {!isDownloadQueued && dlEtaText.length > 0 && (
                 <Text style={s.downloadingOverlayMeta} numberOfLines={1}>
                   {dlEtaText}
                 </Text>
               )}
               {(onPauseDownload || onCancelDownload) && (
                 <View style={s.downloadControls}>
-                  {onPauseDownload && (
+                  {!isDownloadQueued && onPauseDownload && (
                     <TouchableOpacity
                       style={s.downloadControlBtn}
                       onPress={(event) => {

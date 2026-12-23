@@ -226,12 +226,18 @@ export function LibraryScreen() {
     renameTag,
   } = useLibraryStore();
 
-  const { downloadingBookId, downloadProgress, downloadBook, pauseDownload, cancelDownload } =
-    useBookDownload({
-      loadBooks,
-      // Download finishes silently — user can re-tap the book to open it.
-      onSuccess: () => {},
-    });
+  const {
+    activeDownloadBookIds,
+    queuedDownloadBookIds,
+    downloadProgressByBookId,
+    downloadBook,
+    pauseDownload,
+    cancelDownload,
+  } = useBookDownload({
+    loadBooks,
+    // Download finishes silently — user can re-tap the book to open it.
+    onSuccess: () => {},
+  });
 
   const { vectorQueue, vectorizingBookId, vectorProgress, handleVectorize } = useVectorizationQueue(
     { extractorRef, nav },
@@ -758,9 +764,16 @@ export function LibraryScreen() {
             isVectorizing={vectorizingBookId === item.book.id}
             isQueued={vectorQueue.some((b) => b.id === item.book.id)}
             vectorProgress={vectorizingBookId === item.book.id ? vectorProgress : null}
-            downloadProgress={downloadingBookId === item.book.id ? downloadProgress : null}
-            onPauseDownload={downloadingBookId === item.book.id ? pauseDownload : undefined}
-            onCancelDownload={downloadingBookId === item.book.id ? cancelDownload : undefined}
+            downloadProgress={downloadProgressByBookId[item.book.id] ?? null}
+            isDownloadQueued={queuedDownloadBookIds[item.book.id] === true}
+            onPauseDownload={
+              activeDownloadBookIds[item.book.id] ? () => pauseDownload(item.book.id) : undefined
+            }
+            onCancelDownload={
+              activeDownloadBookIds[item.book.id] || queuedDownloadBookIds[item.book.id]
+                ? () => cancelDownload(item.book.id)
+                : undefined
+            }
             isSelectionMode={selectionMode}
             isSelected={selectedBookIds.has(item.book.id)}
             onSelect={toggleBookSelection}
@@ -786,8 +799,9 @@ export function LibraryScreen() {
       vectorProgress,
       vectorQueue,
       vectorizingBookId,
-      downloadingBookId,
-      downloadProgress,
+      activeDownloadBookIds,
+      queuedDownloadBookIds,
+      downloadProgressByBookId,
       pauseDownload,
       cancelDownload,
     ],

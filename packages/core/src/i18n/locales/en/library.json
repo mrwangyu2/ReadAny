@@ -192,6 +192,7 @@
     "remote": "Download required",
     "downloading": "Downloading",
     "downloadResuming": "Resuming",
+    "downloadQueued": "Waiting to download",
     "downloadPaused": "Paused",
     "downloadPausedResume": "Download paused. Progress kept; you can resume later.",
     "downloadEta": "About {{eta}} left",
