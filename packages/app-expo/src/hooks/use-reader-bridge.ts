@@ -58,6 +58,8 @@ export interface ReaderInitialSettings {
   paginatedLayout?: "single" | "double";
   /** Fixed-layout (PDF/CBZ) pages arranged per screen: auto fits screen size */
   fixedLayoutPagesPerScreen?: "auto" | 1 | 2 | 3 | 4;
+  /** Fixed-layout pages stack continuously in scroll mode */
+  continuousPages?: boolean;
   /** Smooth reading: foliate `animated` page-turn + `scroll-inertia` physics */
   smoothReading?: boolean;
   /** Top/bottom tap zones turn pages; center zone toggles the menu */
@@ -292,6 +294,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
       viewMode?: "paginated" | "scroll";
       paginatedLayout?: "single" | "double";
       fixedLayoutPagesPerScreen?: "auto" | 1 | 2 | 3 | 4;
+      continuousPages?: boolean;
       customFontFaceCSS?: string;
       customFontFamily?: string;
       smoothReading?: boolean;

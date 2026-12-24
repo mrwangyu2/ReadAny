@@ -83,7 +83,9 @@
     "pagesPerScreen": "Pages per screen",
     "pagesPerScreenDesc": "Arrange multiple pages to fill the screen based on screen size",
     "pagesPerScreenAuto": "Auto",
-    "pagesPerScreenCount": "{{count}} pages"
+    "pagesPerScreenCount": "{{count}} pages",
+    "continuousPages": "Continuous pages",
+    "continuousPagesDesc": "Stack pages continuously in scroll mode to remove large gaps"
   },
   "bookmarks": {
     "title": "Bookmarks",

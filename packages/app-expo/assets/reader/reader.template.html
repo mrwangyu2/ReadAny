@@ -201,6 +201,7 @@
     let currentSectionUsesVerticalWriting = false;
     let currentPaginatedLayout = 'double';
     let currentFixedLayoutPagesPerScreen = 'auto';
+    let currentFixedLayoutContinuousPages = true;
     let currentFontSize = 16;
     let currentLineHeight = 1.6;
     let currentParagraphSpacing = 8;
@@ -296,12 +297,31 @@
       const pagesPerScreen = normalizeFixedLayoutPagesPerScreen(currentFixedLayoutPagesPerScreen);
       currentFixedLayoutPagesPerScreen = pagesPerScreen;
       const spreadMode = 'none';
+      const useContinuousScroll =
+        currentViewMode === 'scroll' && currentFixedLayoutContinuousPages;
 
-      renderer.setAttribute('spread', spreadMode);
-      renderer.setAttribute(
-        'stack-pages',
-        pagesPerScreen === 'auto' ? 'auto' : String(pagesPerScreen),
-      );
+      // This runs on every frame load event too; only touch attributes when
+      // their desired value actually changes so initial layout is not reset.
+      if (renderer.getAttribute('spread') !== spreadMode) {
+        renderer.setAttribute('spread', spreadMode);
+      }
+      if (useContinuousScroll) {
+        // Enable continuous layout before clearing stack-pages so the stack
+        // handler sees continuous mode and does not briefly replace the DOM.
+        if (renderer.getAttribute('continuous-scroll') !== 'true') {
+          renderer.setAttribute('continuous-scroll', 'true');
+        }
+        if (renderer.hasAttribute('stack-pages')) renderer.removeAttribute('stack-pages');
+      } else {
+        // Set stack-pages first; the continuous handler uses it when unloading.
+        const stackValue = pagesPerScreen === 'auto' ? 'auto' : String(pagesPerScreen);
+        if (renderer.getAttribute('stack-pages') !== stackValue) {
+          renderer.setAttribute('stack-pages', stackValue);
+        }
+        if (renderer.hasAttribute('continuous-scroll')) {
+          renderer.removeAttribute('continuous-scroll');
+        }
+      }
       if (!pagesPerScreen) {
         renderer.setAttribute('zoom', layout === 'single' ? 'fit-width' : 'fit-page');
       }
@@ -342,6 +362,7 @@
 
       if (view.isFixedLayout) {
         renderer.removeAttribute('no-continuous-scroll');
+        applyFixedLayoutRendererSettings(renderer, currentPaginatedLayout);
         syncSmoothReadingAttribute(renderer);
         return;
       }
@@ -1766,6 +1787,14 @@
           postToRN('toc', { items: convertTOC(book.toc) });
         }
 
+        if (msg.settings) {
+          if (msg.settings.viewMode !== undefined) {
+            currentViewMode = msg.settings.viewMode === 'scroll' ? 'scroll' : 'paginated';
+          }
+          if (msg.settings.continuousPages !== undefined) {
+            currentFixedLayoutContinuousPages = msg.settings.continuousPages !== false;
+          }
+        }
         const renderer = el.renderer;
         if (renderer && !el.isFixedLayout) {
           applyMobileReflowRendererSizing(renderer);
@@ -1793,17 +1822,21 @@
           applySettings(msg.settings);
         }
 
-        if (el.isFixedLayout) {
-          await el.init({});
-        } else if (msg.lastLocation) {
-          try {
-            await el.init({ lastLocation: msg.lastLocation });
-          } catch (err) {
-            console.warn('[WebView] Failed to init with lastLocation, going to start:', err);
+        // Fixed-layout pages are already laid out by the spread/stack-pages/
+        // continuous-scroll attributes set above. Do not call el.init({}):
+        // its initial next() would advance past the first page (or scroll a
+        // full screen down in continuous mode).
+        if (!el.isFixedLayout) {
+          if (msg.lastLocation) {
+            try {
+              await el.init({ lastLocation: msg.lastLocation });
+            } catch (err) {
+              console.warn('[WebView] Failed to init with lastLocation, going to start:', err);
+              await el.goToFraction(0);
+            }
+          } else {
             await el.goToFraction(0);
           }
-        } else {
-          await el.goToFraction(0);
         }
 
         scheduleBookTextMetrics(book);
@@ -1880,6 +1913,12 @@
         currentFixedLayoutPagesPerScreen = normalizeFixedLayoutPagesPerScreen(
           settings.fixedLayoutPagesPerScreen,
         );
+      }
+      if (settings.viewMode !== undefined) {
+        currentViewMode = settings.viewMode === 'scroll' ? 'scroll' : 'paginated';
+      }
+      if (settings.continuousPages !== undefined) {
+        currentFixedLayoutContinuousPages = settings.continuousPages !== false;
       }
       // PDF pages are fixed-layout canvases. Reader font, line-height, custom
       // font and paragraph-spacing rules would move the transparent text layer

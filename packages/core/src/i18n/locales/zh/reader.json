@@ -83,7 +83,9 @@
     "pagesPerScreen": "每屏页数",
     "pagesPerScreenDesc": "根据屏幕大小自动排列多页，充分利用屏幕",
     "pagesPerScreenAuto": "自动",
-    "pagesPerScreenCount": "{{count}} 页"
+    "pagesPerScreenCount": "{{count}} 页",
+    "continuousPages": "页连续",
+    "continuousPagesDesc": "滚动阅读时让页面上下连续排列，减少页间空白"
   },
   "bookmarks": {
     "title": "书签",

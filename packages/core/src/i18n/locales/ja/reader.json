@@ -79,7 +79,9 @@
     "pagesPerScreen": "1画面のページ数",
     "pagesPerScreenDesc": "画面サイズに合わせて複数ページを自動配置し、画面を有効活用します",
     "pagesPerScreenAuto": "自動",
-    "pagesPerScreenCount": "{{count}} ページ"
+    "pagesPerScreenCount": "{{count}} ページ",
+    "continuousPages": "ページ連続表示",
+    "continuousPagesDesc": "スクロール時にページを上下連続配置し、ページ間の余白を減らします"
   },
   "bookmarks": {
     "title": "ブックマーク",

@@ -79,7 +79,9 @@
     "pagesPerScreen": "화면당 페이지 수",
     "pagesPerScreenDesc": "화면 크기에 맞게 여러 페이지를 자동 배치해 화면을 최대한 활용합니다",
     "pagesPerScreenAuto": "자동",
-    "pagesPerScreenCount": "{{count}}페이지"
+    "pagesPerScreenCount": "{{count}}페이지",
+    "continuousPages": "페이지 연속",
+    "continuousPagesDesc": "스크롤 모드에서 페이지를 위아래로 연속 배치해 큰 여백을 제거합니다"
   },
   "bookmarks": {
     "title": "북마크",

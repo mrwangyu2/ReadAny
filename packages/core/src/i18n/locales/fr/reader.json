@@ -79,7 +79,9 @@
     "pagesPerScreen": "Pages par écran",
     "pagesPerScreenDesc": "Dispose automatiquement plusieurs pages selon la taille de l'écran",
     "pagesPerScreenAuto": "Auto",
-    "pagesPerScreenCount": "{{count}} pages"
+    "pagesPerScreenCount": "{{count}} pages",
+    "continuousPages": "Pages continues",
+    "continuousPagesDesc": "Empile les pages sans grands espaces en mode défilement"
   },
   "bookmarks": {
     "title": "Signets",

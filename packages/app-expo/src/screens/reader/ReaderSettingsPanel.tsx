@@ -56,6 +56,7 @@ export function ReaderSettingsPanel({
     fullScreenContent,
     followSystemFontScale,
     fixedLayoutPagesPerScreen = "auto",
+    continuousPages = true,
   } = readSettings;
 
   return (
@@ -315,6 +316,40 @@ export function ReaderSettingsPanel({
                   );
                 })}
               </View>
+            </View>
+          )}
+          {/* Fixed-layout continuous pages in scroll mode */}
+          {isFixedLayoutBook && (
+            <View style={s.settingRow}>
+              <View style={s.settingLabelBlock}>
+                <Text style={s.settingLabel}>
+                  {t("reader.continuousPages", "页连续")}
+                </Text>
+                <Text style={s.settingHint}>
+                  {t(
+                    "reader.continuousPagesDesc",
+                    "滚动阅读时让页面上下连续排列，减少页间空白",
+                  )}
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={[
+                  s.settingToggleBtn,
+                  continuousPages !== false && s.settingToggleBtnActive,
+                ]}
+                onPress={() => onUpdateSetting("continuousPages", continuousPages === false)}
+              >
+                <Text
+                  style={[
+                    s.settingToggleText,
+                    continuousPages !== false && s.settingToggleTextActive,
+                  ]}
+                >
+                  {continuousPages !== false
+                    ? t("settings.enabled")
+                    : t("settings.disabled")}
+                </Text>
+              </TouchableOpacity>
             </View>
           )}
           {/* Vertical tap page turn: top = previous, bottom = next, center = menu */}

@@ -79,7 +79,9 @@
     "pagesPerScreen": "Páginas por pantalla",
     "pagesPerScreenDesc": "Organiza varias páginas según el tamaño de la pantalla para aprovecharla al máximo",
     "pagesPerScreenAuto": "Automático",
-    "pagesPerScreenCount": "{{count}} páginas"
+    "pagesPerScreenCount": "{{count}} páginas",
+    "continuousPages": "Páginas continuas",
+    "continuousPagesDesc": "Apila las páginas de forma continua en modo desplazamiento para eliminar grandes huecos"
   },
   "bookmarks": {
     "title": "Marcadores",

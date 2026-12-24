@@ -79,7 +79,9 @@
     "pagesPerScreen": "每屏頁數",
     "pagesPerScreenDesc": "根據螢幕大小自動排列多頁，充分利用螢幕",
     "pagesPerScreenAuto": "自動",
-    "pagesPerScreenCount": "{{count}} 頁"
+    "pagesPerScreenCount": "{{count}} 頁",
+    "continuousPages": "頁連續",
+    "continuousPagesDesc": "捲動閱讀時讓頁面上下連續排列，減少頁間空白"
   },
   "bookmarks": {
     "title": "書籤",

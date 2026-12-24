@@ -29,10 +29,23 @@ const getViewport = (doc, viewport) => {
 };
 
 export class FixedLayout extends HTMLElement {
-  static observedAttributes = ["zoom", "zoom-factor", "spread", "stack-pages"];
+  static observedAttributes = ["zoom", "zoom-factor", "spread", "stack-pages", "continuous-scroll"];
   #root = this.attachShadow({ mode: "closed" });
   #observer = new ResizeObserver(() => {
     const { width, height } = this.getBoundingClientRect();
+    if (
+      this.#isContinuousEnabled() &&
+      this.#continuousEntries.length > 0 &&
+      (Math.abs(width - this.#continuousLayoutWidth) > 2 ||
+        Math.abs(height - this.#continuousLayoutHeight) > 2)
+    ) {
+      const currentSection = Math.max(0, this.index);
+      this.#continuousLayoutWidth = width;
+      this.#continuousLayoutHeight = height;
+      this.#destroyContinuousLayout();
+      this.#buildContinuousLayout(currentSection);
+      return;
+    }
     if (
       this.#isStackEnabled() &&
       this.#stackFrames.length > 0 &&
@@ -70,6 +83,15 @@ export class FixedLayout extends HTMLElement {
   #stackLayoutWidth = 0;
   #stackLayoutHeight = 0;
   #stackScale = 1;
+  #continuousMode = false;
+  #continuousEntries = [];
+  #continuousScale = 1;
+  #continuousToken = 0;
+  #continuousLayoutWidth = 0;
+  #continuousLayoutHeight = 0;
+  #continuousReportTimer = null;
+  #continuousTouchState = null;
+  #continuousInertiaFrame = null;
   constructor() {
     super();
 
@@ -85,6 +107,11 @@ export class FixedLayout extends HTMLElement {
         }`);
 
     this.#observer.observe(this);
+    this.addEventListener("scroll", () => this.#onContinuousScroll(), { passive: true });
+    this.addEventListener("touchstart", (e) => this.#onContinuousTouchStart(e), { passive: true });
+    this.addEventListener("touchmove", (e) => this.#onContinuousTouchMove(e), { passive: false });
+    this.addEventListener("touchend", (e) => this.#onContinuousTouchEnd(e));
+    this.addEventListener("touchcancel", () => this.#cancelContinuousTouch());
   }
   attributeChangedCallback(name, _, value) {
     switch (name) {
@@ -110,6 +137,12 @@ export class FixedLayout extends HTMLElement {
         void this.#applyStackSettingChange();
         break;
       }
+      case "continuous-scroll": {
+        const next = value != null && value !== "false" && value !== "0";
+        if (next === this.#continuousMode) break;
+        void this.#applyContinuousSettingChange(next);
+        break;
+      }
     }
   }
   #parseStackSetting(value) {
@@ -118,6 +151,9 @@ export class FixedLayout extends HTMLElement {
     const parsed = Number.parseInt(value, 10);
     if (!Number.isFinite(parsed) || parsed < 1) return null;
     return Math.min(4, parsed);
+  }
+  #isContinuousEnabled() {
+    return this.#continuousMode;
   }
   #isStackEnabled() {
     return this.#stackSetting != null;
@@ -142,6 +178,10 @@ export class FixedLayout extends HTMLElement {
     if (!section) return;
     const target = this.getSpreadOf(section);
     if (!target) return;
+    if (this.#isContinuousEnabled()) {
+      await this.#scrollToContinuousIndex(clamped, reason);
+      return;
+    }
     if (this.#isStackEnabled()) {
       await this.goToSpread(target.index, "center", reason);
     } else {
@@ -150,6 +190,7 @@ export class FixedLayout extends HTMLElement {
   }
   async #applyStackSettingChange() {
     if (!this.book?.sections?.length) return;
+    if (this.#isContinuousEnabled()) return;
     const currentSection = Math.max(0, this.index);
     this.#stackLoadToken += 1;
     this.#stackFrames = [];
@@ -209,14 +250,14 @@ export class FixedLayout extends HTMLElement {
     this.#spreads = this.#buildSpreads(this.book);
     const target = currentSection ? this.getSpreadOf(currentSection) : null;
     this.#index = -1;
-    if (this.#isStackEnabled()) return;
+    if (this.#isContinuousEnabled() || this.#isStackEnabled()) return;
     await this.goToSpread(
       target?.index ?? 0,
       target?.side ?? (this.rtl ? "right" : "left"),
       "layout",
     );
   }
-  async #createFrame({ index, src: srcOption }) {
+  async #createFrame({ index, src: srcOption }, parent = this.#root) {
     const srcOptionIsString = typeof srcOption === "string";
     const src = srcOptionIsString ? srcOption : srcOption?.src;
     const onZoom = srcOptionIsString ? null : srcOption?.onZoom;
@@ -234,13 +275,14 @@ export class FixedLayout extends HTMLElement {
     iframe.setAttribute("sandbox", "allow-same-origin allow-scripts");
     iframe.setAttribute("scrolling", "no");
     iframe.setAttribute("part", "filter");
-    this.#root.append(element);
+    parent.append(element);
     if (!src) return { blank: true, element, iframe };
     return new Promise((resolve) => {
       iframe.addEventListener(
         "load",
         () => {
           const doc = iframe.contentDocument;
+          if (this.#isContinuousEnabled()) this.#attachContinuousTouchListeners(doc);
           this.dispatchEvent(new CustomEvent("load", { detail: { doc, index } }));
           const { width, height } = getViewport(doc, this.defaultViewport);
           resolve({
@@ -257,6 +299,12 @@ export class FixedLayout extends HTMLElement {
     });
   }
   #render(side = this.#side) {
+    if (this.#isContinuousEnabled()) {
+      for (const entry of this.#continuousEntries) {
+        if (entry.frame) this.#layoutContinuousFrame(entry);
+      }
+      return;
+    }
     if (this.#isStackEnabled()) {
       this.#renderStack();
       return;
@@ -414,7 +462,7 @@ export class FixedLayout extends HTMLElement {
     this.#reportLocation(reason);
   }
   async #showSpread({ left, right, center, side }) {
-    if (this.#isStackEnabled()) return;
+    if (this.#isContinuousEnabled() || this.#isStackEnabled()) return;
     this.#root.replaceChildren();
     this.#left = null;
     this.#right = null;
@@ -460,6 +508,10 @@ export class FixedLayout extends HTMLElement {
     this.#spreads = this.#buildSpreads(book);
   }
   get index() {
+    if (this.#isContinuousEnabled()) {
+      const entry = this.#continuousEntries[this.#index];
+      return entry ? entry.sectionIndex : Math.max(0, Math.min(this.#index, (this.book?.sections?.length ?? 1) - 1));
+    }
     const spread = this.#spreads[this.#index];
     if (!spread) return -1;
     const section =
@@ -485,6 +537,13 @@ export class FixedLayout extends HTMLElement {
   }
   async goToSpread(index, side, reason) {
     if (index < 0 || index > this.#spreads.length - 1) return;
+    if (this.#isContinuousEnabled()) {
+      const spread = this.#spreads?.[index];
+      const section = spread?.center ?? spread?.left ?? spread?.right;
+      const sectionIndex = section ? this.book.sections.indexOf(section) : index;
+      await this.#scrollToContinuousIndex(sectionIndex, reason);
+      return;
+    }
     if (this.#isStackEnabled()) {
       await this.#goToStackSpread(index, reason);
       return;
@@ -518,6 +577,12 @@ export class FixedLayout extends HTMLElement {
     const { book } = this;
     const resolved = await target;
     if (!resolved || typeof resolved.index !== "number") return;
+    if (this.#isContinuousEnabled()) {
+      const sectionIndex = Math.max(0, Math.min(book.sections.length - 1, resolved.index));
+      if (!this.#continuousEntries.length) this.#buildContinuousLayout(sectionIndex);
+      else this.#scrollToContinuousIndex(sectionIndex, "page");
+      return;
+    }
     const section = book.sections[resolved.index];
     if (!section) return;
     const spread = this.getSpreadOf(section);
@@ -526,6 +591,13 @@ export class FixedLayout extends HTMLElement {
     await this.goToSpread(index, side);
   }
   async next() {
+    if (this.#isContinuousEnabled()) {
+      this.#cancelContinuousInertia();
+      this.scrollBy({ top: Math.max(1, (this.clientHeight || window.innerHeight) * 0.88), behavior: "auto" });
+      this.#updateContinuousWindow();
+      this.#scheduleContinuousLocationReport();
+      return;
+    }
     if (this.#isStackEnabled()) {
       const pagesPerScreen = this.#getStackPagesPerScreen();
       const current = this.#stackGroupStart >= 0 ? this.#stackGroupStart : this.#index;
@@ -535,6 +607,13 @@ export class FixedLayout extends HTMLElement {
     if (!s) return this.goToSpread(this.#index + 1, this.rtl ? "right" : "left", "page");
   }
   async prev() {
+    if (this.#isContinuousEnabled()) {
+      this.#cancelContinuousInertia();
+      this.scrollBy({ top: -Math.max(1, (this.clientHeight || window.innerHeight) * 0.88), behavior: "auto" });
+      this.#updateContinuousWindow();
+      this.#scheduleContinuousLocationReport();
+      return;
+    }
     if (this.#isStackEnabled()) {
       const pagesPerScreen = this.#getStackPagesPerScreen();
       const current = this.#stackGroupStart >= 0 ? this.#stackGroupStart : this.#index;
@@ -542,6 +621,372 @@ export class FixedLayout extends HTMLElement {
     }
     const s = this.rtl ? this.#goRight() : this.#goLeft();
     if (!s) return this.goToSpread(this.#index - 1, this.rtl ? "left" : "right", "page");
+  }
+  async #applyContinuousSettingChange(next) {
+    if (!this.book?.sections?.length) {
+      this.#continuousMode = next;
+      return;
+    }
+    const currentSection = Math.max(0, this.index);
+    this.#cancelContinuousInertia();
+    this.#cancelContinuousTouch();
+    if (this.#continuousReportTimer) {
+      clearTimeout(this.#continuousReportTimer);
+      this.#continuousReportTimer = null;
+    }
+    this.#continuousToken += 1;
+    this.#destroyContinuousLayout();
+    this.#continuousMode = next;
+    if (next) {
+      this.#stackLoadToken += 1;
+      for (const frame of this.#stackFrames) {
+        try {
+          frame.iframe.src = "about:blank";
+        } catch {}
+        frame.element?.remove();
+      }
+      this.#stackFrames = [];
+      this.#stackGroupStart = -1;
+      this.style.flexDirection = "";
+      this.style.justifyContent = "";
+      this.style.alignItems = "";
+      this.#index = Math.max(0, Math.min(this.book.sections.length - 1, currentSection));
+      this.#buildContinuousLayout(this.#index);
+      this.#reportLocation("layout");
+    } else {
+      this.#resetHostScrollStyles();
+      this.#index = -1;
+      await this.#reloadAtSection(currentSection, "layout");
+    }
+  }
+  #resetHostScrollStyles() {
+    this.style.display = "";
+    this.style.overflowY = "";
+    this.style.overflowX = "";
+    this.style.flexDirection = "";
+    this.style.justifyContent = "";
+    this.style.alignItems = "";
+  }
+  #destroyContinuousLayout() {
+    this.#continuousToken += 1;
+    this.#cancelContinuousInertia();
+    if (this.#continuousReportTimer) {
+      clearTimeout(this.#continuousReportTimer);
+      this.#continuousReportTimer = null;
+    }
+    for (const entry of this.#continuousEntries) {
+      if (entry.frame) {
+        try {
+          entry.frame.iframe.src = "about:blank";
+        } catch {}
+        entry.frame.element?.remove();
+        entry.frame = null;
+      }
+      entry.placeholder?.remove();
+    }
+    this.#continuousEntries = [];
+  }
+  #buildContinuousLayout(targetSectionIndex = 0) {
+    if (!this.#isContinuousEnabled() || !this.book?.sections?.length) return;
+    const rect = this.getBoundingClientRect();
+    const width = Math.max(1, rect.width || this.clientWidth || window.innerWidth || 393);
+    const height = Math.max(1, rect.height || this.clientHeight || window.innerHeight || 720);
+    const vp = this.defaultViewport;
+    const pageWidth = Number(vp?.width) || 1000;
+    const pageHeight = Number(vp?.height) || 1500;
+    const scale = width / pageWidth;
+    this.#continuousScale = scale;
+    this.#continuousLayoutWidth = width;
+    this.#continuousLayoutHeight = height;
+    this.style.display = "block";
+    this.style.overflowY = "auto";
+    this.style.overflowX = "hidden";
+    this.style.flexDirection = "";
+    this.#root.replaceChildren();
+    const entries = [];
+    const sections = this.book.sections;
+    const scaledPageHeight = pageHeight * scale;
+    let top = 0;
+    for (let i = 0; i < sections.length; i += 1) {
+      const placeholder = document.createElement("div");
+      placeholder.setAttribute("data-page-index", String(i));
+      placeholder.style.cssText = `width:${width}px;height:${scaledPageHeight}px;overflow:hidden;position:relative;flex-shrink:0;margin:0;padding:0;`;
+      this.#root.append(placeholder);
+      entries.push({
+        sectionIndex: i,
+        section: sections[i],
+        top,
+        height: scaledPageHeight,
+        placeholder,
+        frame: null,
+        loading: false,
+      });
+      top += scaledPageHeight;
+    }
+    this.#continuousEntries = entries;
+    const target = Math.max(0, Math.min(entries.length - 1, targetSectionIndex));
+    this.#index = target;
+    this.scrollTop = entries[target]?.top ?? 0;
+    this.#updateContinuousWindow();
+  }
+  #layoutContinuousFrame(entry) {
+    const frame = entry.frame;
+    if (!frame) return;
+    const { element, iframe, width: frameWidth, height: frameHeight, blank, onZoom } = frame;
+    if (!iframe) return;
+    const scale = this.#continuousScale * (this.#zoomFactor || 1);
+    if (onZoom) onZoom({ doc: iframe.contentDocument, scale });
+    const w = Number(frameWidth) || 0;
+    const h = Number(frameHeight) || 0;
+    const scaledWidth = w * scale;
+    const scaledHeight = h * scale;
+    if (onZoom) {
+      Object.assign(iframe.style, {
+        border: "0",
+        overflow: "hidden",
+        width: `${scaledWidth}px`,
+        height: `${scaledHeight}px`,
+        transform: "none",
+        transformOrigin: "top left",
+        display: blank ? "none" : "block",
+      });
+    } else {
+      Object.assign(iframe.style, {
+        border: "0",
+        overflow: "hidden",
+        width: `${w}px`,
+        height: `${h}px`,
+        transform: `scale(${scale})`,
+        transformOrigin: "top left",
+        display: blank ? "none" : "block",
+      });
+    }
+    Object.assign(element.style, {
+      width: `${scaledWidth}px`,
+      height: `${scaledHeight}px`,
+      overflow: "hidden",
+      display: blank ? "none" : "block",
+      flexShrink: "0",
+      margin: "0",
+      padding: "0",
+    });
+    entry.placeholder.style.width = `${scaledWidth}px`;
+    if (Number.isFinite(scaledHeight) && scaledHeight > 0 && Math.abs(scaledHeight - entry.height) > 1) {
+      entry.height = scaledHeight;
+      entry.placeholder.style.height = `${scaledHeight}px`;
+      let y = entry.top;
+      for (let i = entry.sectionIndex; i < this.#continuousEntries.length; i += 1) {
+        const current = this.#continuousEntries[i];
+        current.top = y;
+        y += current.height;
+      }
+    }
+  }
+  async #loadContinuousEntry(entry) {
+    if (!this.#isContinuousEnabled() || entry.frame || entry.loading) return;
+    entry.loading = true;
+    const token = this.#continuousToken;
+    try {
+      const src = await entry.section?.load?.();
+      if (token !== this.#continuousToken || !this.#isContinuousEnabled()) return;
+      const frame = await this.#createFrame(
+        { index: entry.sectionIndex, src },
+        entry.placeholder,
+      );
+      if (token !== this.#continuousToken || !this.#isContinuousEnabled()) {
+        frame.element?.remove();
+        return;
+      }
+      entry.frame = frame;
+      this.#layoutContinuousFrame(entry);
+    } catch (error) {
+      console.warn("[FixedLayout] continuous page load failed:", entry.sectionIndex, error);
+    } finally {
+      entry.loading = false;
+    }
+  }
+  #unloadContinuousEntry(entry) {
+    const frame = entry.frame;
+    if (!frame) return;
+    entry.frame = null;
+    try {
+      frame.iframe.src = "about:blank";
+    } catch {}
+    frame.element.remove();
+  }
+  #updateContinuousWindow() {
+    if (!this.#isContinuousEnabled()) return;
+    const entries = this.#continuousEntries;
+    if (!entries.length) return;
+    const scrollTop = this.scrollTop;
+    const viewHeight = this.clientHeight || this.#continuousLayoutHeight || window.innerHeight || 720;
+    let current = this.#index;
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (entry.top + entry.height > scrollTop + 0.5) {
+        current = i;
+        break;
+      }
+    }
+    if (current !== this.#index) this.#index = Math.max(0, Math.min(entries.length - 1, current));
+    const loadMargin = viewHeight * 0.75;
+    const loadTop = scrollTop - loadMargin;
+    const loadBottom = scrollTop + viewHeight + loadMargin;
+    const unloadTop = scrollTop - viewHeight * 2.2;
+    const unloadBottom = scrollTop + viewHeight * 3.2;
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (entry.top + entry.height >= loadTop && entry.top <= loadBottom) {
+        void this.#loadContinuousEntry(entry);
+      } else if (
+        entry.frame &&
+        (entry.top + entry.height < unloadTop || entry.top > unloadBottom)
+      ) {
+        this.#unloadContinuousEntry(entry);
+      }
+    }
+  }
+  #scrollToContinuousIndex(sectionIndex, reason) {
+    const entries = this.#continuousEntries;
+    if (!entries.length) {
+      this.#buildContinuousLayout(sectionIndex);
+      this.#reportLocation(reason);
+      return;
+    }
+    const target = Math.max(0, Math.min(entries.length - 1, sectionIndex));
+    this.#cancelContinuousInertia();
+    this.#index = target;
+    this.scrollTop = entries[target].top;
+    this.#updateContinuousWindow();
+    this.#reportLocation(reason);
+  }
+  #onContinuousScroll() {
+    if (!this.#isContinuousEnabled()) return;
+    this.#updateContinuousWindow();
+    this.#scheduleContinuousLocationReport();
+  }
+  #scheduleContinuousLocationReport() {
+    if (this.#continuousReportTimer) return;
+    this.#continuousReportTimer = setTimeout(() => {
+      this.#continuousReportTimer = null;
+      if (this.#isContinuousEnabled()) this.#reportLocation("scroll");
+    }, 120);
+  }
+  #attachContinuousTouchListeners(doc) {
+    if (!doc || doc.__readany_continuous_touch) return;
+    doc.__readany_continuous_touch = true;
+    doc.addEventListener("touchstart", (e) => this.#onContinuousTouchStart(e), { passive: true });
+    doc.addEventListener("touchmove", (e) => this.#onContinuousTouchMove(e), { passive: false });
+    doc.addEventListener("touchend", (e) => this.#onContinuousTouchEnd(e));
+    doc.addEventListener("touchcancel", () => this.#cancelContinuousTouch());
+  }
+  #onContinuousTouchStart(e) {
+    if (!this.#isContinuousEnabled()) return;
+    this.#cancelContinuousInertia();
+    if (e.touches.length !== 1) {
+      this.#continuousTouchState = null;
+      return;
+    }
+    const doc = e.target?.ownerDocument;
+    const selection = doc?.getSelection?.();
+    if (selection && !selection.isCollapsed && selection.toString().trim()) {
+      this.#continuousTouchState = null;
+      return;
+    }
+    const touch = e.touches[0];
+    const x = touch.screenX ?? touch.clientX;
+    const y = touch.screenY ?? touch.clientY;
+    this.#continuousTouchState = {
+      startX: x,
+      startY: y,
+      lastY: y,
+      lastT: e.timeStamp,
+      velocity: 0,
+      axis: null,
+      moved: false,
+    };
+  }
+  #onContinuousTouchMove(e) {
+    if (!this.#isContinuousEnabled()) return;
+    const state = this.#continuousTouchState;
+    if (!state || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const x = touch.screenX ?? touch.clientX;
+    const y = touch.screenY ?? touch.clientY;
+    const totalDx = x - state.startX;
+    const totalDy = y - state.startY;
+    if (!state.axis && (Math.abs(totalDx) > 10 || Math.abs(totalDy) > 10)) {
+      if (Math.abs(totalDy) >= Math.abs(totalDx) * 1.15) state.axis = "y";
+      else {
+        state.axis = "x";
+        return;
+      }
+    }
+    if (state.axis !== "y") return;
+    const dy = state.lastY - y;
+    if (Math.abs(dy) > 0) {
+      const now = e.timeStamp;
+      const dt = Math.max(8, now - state.lastT);
+      const instantaneous = dy / dt;
+      state.velocity = state.moved
+        ? state.velocity * 0.6 + instantaneous * 0.4
+        : instantaneous;
+      // Synthetic / coalesced touch events can arrive with near-zero dt and
+      // produce an unbounded fling; keep fling speed within a sane range.
+      state.velocity = Math.max(-3.2, Math.min(3.2, state.velocity));
+      state.lastY = y;
+      state.lastT = now;
+      state.moved = true;
+      this.scrollTop += dy;
+      e.preventDefault();
+    }
+  }
+  #onContinuousTouchEnd(e) {
+    const state = this.#continuousTouchState;
+    this.#continuousTouchState = null;
+    if (!this.#isContinuousEnabled() || !state || !state.moved) return;
+    // If the finger rested before lifting, there is no fling.
+    const idleMs = e && typeof e.timeStamp === "number" ? e.timeStamp - state.lastT : 0;
+    const velocity = idleMs > 90 ? 0 : state.velocity * 16;
+    if (Math.abs(velocity) > 0.5) this.#startContinuousInertia(velocity);
+    else this.#scheduleContinuousLocationReport();
+  }
+  #cancelContinuousTouch() {
+    this.#continuousTouchState = null;
+  }
+  #startContinuousInertia(initialVelocity) {
+    this.#cancelContinuousInertia();
+    let velocity = initialVelocity;
+    let lastTime = performance.now();
+    const step = (now) => {
+      if (!this.#isContinuousEnabled()) {
+        this.#continuousInertiaFrame = null;
+        return;
+      }
+      const dt = Math.min(32, Math.max(1, now - lastTime));
+      lastTime = now;
+      const before = this.scrollTop;
+      this.scrollTop = before + velocity * (dt / 16);
+      if (Math.abs(this.scrollTop - before) < 0.5) {
+        this.#continuousInertiaFrame = null;
+        this.#scheduleContinuousLocationReport();
+        return;
+      }
+      velocity *= Math.pow(0.94, dt / 16);
+      if (Math.abs(velocity) < 0.35) {
+        this.#continuousInertiaFrame = null;
+        this.#scheduleContinuousLocationReport();
+        return;
+      }
+      this.#continuousInertiaFrame = requestAnimationFrame(step);
+    };
+    this.#continuousInertiaFrame = requestAnimationFrame(step);
+  }
+  #cancelContinuousInertia() {
+    if (this.#continuousInertiaFrame) {
+      cancelAnimationFrame(this.#continuousInertiaFrame);
+      this.#continuousInertiaFrame = null;
+    }
   }
   getContents() {
     return Array.from(this.#root.querySelectorAll("iframe"), (frame) => ({
@@ -551,6 +996,8 @@ export class FixedLayout extends HTMLElement {
   }
   destroy() {
     this.#observer.unobserve(this);
+    this.#cancelContinuousInertia();
+    this.#destroyContinuousLayout();
   }
 }
 
