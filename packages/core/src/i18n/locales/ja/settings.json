@@ -283,7 +283,7 @@
     "syncWebdavAuthFailed": "WebDAV認証に失敗しました。ユーザー名とアプリパスワードを確認してください。",
     "syncWebdavForbidden": "WebDAVアクセスが拒否されました。このパスに対するアカウント権限を確認してください。",
     "syncWebdavNotFound": "WebDAVアドレスまたはパスが見つかりません。サーバーURLとルートパスを確認してください。",
-    "syncWebdavMethodNotAllowed": "サーバーがWebDAVリクエストに正しく応答しませんでした。WebDAVが有効か確認してください。",
+    "syncWebdavMethodNotAllowed": "サーバーがこのパスの WebDAV リクエスト（405）を拒否しました。WebDAV が有効で、サーバー URL に正しいサブパス（例: /books）が含まれているか確認してください。",
     "syncWebdavTimeout": "WebDAV接続が{{seconds}}秒後にタイムアウトしました。サーバーURL、ポート、ネットワークを確認してください。",
     "syncWebdavNetworkError": "WebDAVサーバーに到達できません。ネットワーク、URL、ポート、または証明書の設定を確認してください。",
     "syncWebdavDesktopScopeError": "このデスクトップビルドはそのWebDAVアドレスをまだ許可していません。最新ビルドに更新してアプリを再起動し、もう一度お試しください。",
@@ -602,6 +602,8 @@
           "fail": "ReadAny スキルは {{path}} にインストールされていません。"
         }
       }
-    }
+    },
+    "syncDownloadingFile": "ダウンロード中：{{file}}",
+    "syncRemainingTime": "残り約 {{eta}}"
   }
 }

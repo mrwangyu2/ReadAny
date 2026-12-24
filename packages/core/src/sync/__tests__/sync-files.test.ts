@@ -245,6 +245,80 @@ describe("sync-files", () => {
       expect(result.filesDownloaded).toBe(1);
     });
 
+    it("emits per-book download progress events and sync progress details", async () => {
+      const { eventBus } = await import("../../utils/event-bus");
+      mockSelect.mockResolvedValue([
+        {
+          id: "book-1",
+          file_path: "books/book-1.epub",
+          file_hash: "h1",
+          cover_url: null,
+          title: "Test Book",
+        },
+      ]);
+      mockAdapter.fileExists.mockResolvedValue(false);
+
+      const remoteBookDirs: RemoteFile[] = [
+        {
+          name: "Test Book-book-1",
+          path: `${REMOTE_BOOKS_ROOT}/Test Book-book-1`,
+          size: 0,
+          lastModified: 0,
+          isDirectory: true,
+        },
+      ];
+      const folderContents: RemoteFile[] = [
+        {
+          name: "Test Book.epub",
+          path: `${REMOTE_BOOKS_ROOT}/Test Book-book-1/Test Book.epub`,
+          size: 3,
+          lastModified: 1000,
+          isDirectory: false,
+        },
+      ];
+      const backend = createMockBackend({
+        listDir: vi.fn().mockImplementation(async (path: string) => {
+          if (path === REMOTE_BOOKS_ROOT) return remoteBookDirs;
+          if (path === `${REMOTE_BOOKS_ROOT}/Test Book-book-1`) return folderContents;
+          return [];
+        }),
+      });
+
+      const started: string[] = [];
+      const progressEvents: Array<{ downloaded: number; total: number }> = [];
+      const ended: boolean[] = [];
+      const offStarted = eventBus.on("sync:book-download-started", ({ bookId }) =>
+        started.push(bookId),
+      );
+      const offProgress = eventBus.on("sync:book-download-progress", ({ progress }) =>
+        progressEvents.push({ downloaded: progress.downloaded, total: progress.total }),
+      );
+      const offEnded = eventBus.on("sync:book-download-ended", ({ success }) =>
+        ended.push(success),
+      );
+      const syncProgress = vi.fn();
+      try {
+        await syncFiles(backend, syncProgress, { forceDownloadAll: true });
+      } finally {
+        offStarted();
+        offProgress();
+        offEnded();
+      }
+
+      expect(started).toContain("book-1");
+      expect(progressEvents).toContainEqual({ downloaded: 3, total: 3 });
+      expect(ended).toContain(true);
+      expect(syncProgress).toHaveBeenCalledWith(
+        expect.objectContaining({
+          phase: "files",
+          operation: "download",
+          currentBookId: "book-1",
+          currentFileSize: 3,
+          currentDownloadedBytes: 3,
+        }),
+      );
+    });
+
     it("uses the remote file manifest for downloads without scanning remote directories", async () => {
       mockSelect.mockResolvedValue([
         {

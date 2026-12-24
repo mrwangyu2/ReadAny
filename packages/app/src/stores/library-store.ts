@@ -14,7 +14,7 @@ import {
 import { debouncedSave, loadFromFS } from "@readany/core/stores/persist";
 import { useVectorModelStore } from "@readany/core/stores/vector-model-store";
 import type { Book, BookGroup, LibraryFilter, SortField, SortOrder } from "@readany/core/types";
-import { deriveBookTitleFromFileName } from "@readany/core/utils";
+import { deriveBookTitleFromFileName, normalizeImportedBookTitle } from "@readany/core/utils";
 import { create } from "zustand";
 
 interface EpubMeta {
@@ -669,6 +669,32 @@ async function inspectDeletedDesktopBookCandidate(
   return { title, author, format, fileHash };
 }
 
+function cleanLegacyImportBookTitle(book: Book): { book: Book; changed: boolean } {
+  const title = normalizeImportedBookTitle(book.meta.title);
+  if (!title || title === book.meta.title) return { book, changed: false };
+  return {
+    book: { ...book, meta: { ...book.meta, title }, updatedAt: Date.now() },
+    changed: true,
+  };
+}
+
+async function normalizeLegacyImportTitles(books: Book[]): Promise<Book[]> {
+  const cleaned = books.map((book) => cleanLegacyImportBookTitle(book));
+  if (!cleaned.some((entry) => entry.changed)) return books;
+  const result: Book[] = [];
+  for (const entry of cleaned) {
+    if (entry.changed) {
+      try {
+        await db.updateBook(entry.book.id, { meta: entry.book.meta });
+      } catch (err) {
+        console.warn(`[Library] Failed to clean legacy import title for ${entry.book.id}:`, err);
+      }
+    }
+    result.push(entry.book);
+  }
+  return result;
+}
+
 export const useLibraryStore = create<LibraryState>((set, get) => ({
   books: [],
   groups: [],
@@ -699,11 +725,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       const cachedGroups = await loadFromFS<BookGroup[]>("library-groups");
       if (cached && cached.length > 0) {
         const groups = cachedGroups ?? get().groups;
+        const normalizedCached = cached.map((book) => cleanLegacyImportBookTitle(book).book);
         set((state) => ({
-          books: cached,
+          books: normalizedCached,
           groups,
           isLoaded: true,
-          allTags: computeTags(cached),
+          allTags: computeTags(normalizedCached),
           activeGroupId: keepActiveGroupId(state.activeGroupId, groups),
         }));
       }
@@ -714,7 +741,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     // 2) Full path: init DB and load from SQLite (source of truth for books)
     try {
       await db.initDatabase();
-      const [books, groups] = await Promise.all([db.getBooks(), db.getGroups()]);
+      const [rawBooks, groups] = await Promise.all([db.getBooks(), db.getGroups()]);
+      const books = await normalizeLegacyImportTitles(rawBooks);
       const dbTags = computeTags(books);
 
       // Load saved tags from FS (may include empty tags not assigned to any book)

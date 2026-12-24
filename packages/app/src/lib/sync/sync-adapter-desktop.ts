@@ -16,7 +16,6 @@ import {
   readFile,
   remove,
   rename,
-  stat,
   writeFile,
 } from "@tauri-apps/plugin-fs";
 
@@ -86,8 +85,8 @@ export class DesktopSyncAdapter implements ISyncAdapter {
   async getFileSize(filePath: string): Promise<number | null> {
     try {
       const resolved = await this.resolveToAbsolute(filePath);
-      const info = await stat(resolved);
-      return Number.isFinite(info.size) ? info.size : null;
+      const size = await invoke<number>("sync_file_size", { path: resolved });
+      return Number.isFinite(size) ? size : null;
     } catch {
       return null;
     }

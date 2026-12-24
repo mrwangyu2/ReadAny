@@ -10,8 +10,10 @@
  */
 
 import { getDB } from "../db/database";
+import { eventBus } from "../utils/event-bus";
 import type { DownloadInterruptSignal } from "../services/platform";
 import { cleanupExpiredDownloadParts, hashDownloadKey } from "./download-parts";
+import { DownloadProgressTracker } from "./download-progress";
 import type { DownloadProgress, DownloadProgressStats } from "./download-progress";
 import { canonicalBookFilePath } from "./local-book-paths";
 import {
@@ -320,10 +322,24 @@ type RemoteFileManifest = {
   books: Record<string, RemoteFileManifestEntry>;
 };
 
+export type FileTaskProgressStats = {
+  bytesPerSecond?: number;
+  etaSeconds?: number;
+  phase?: DownloadProgress["phase"];
+};
+
+type FileTaskProgress = (
+  loaded: number,
+  total: number,
+  stats?: FileTaskProgressStats,
+) => void;
+
 type FileTask = {
   label: string;
   sizeBytes?: number | null;
-  run: (onProgress?: (loaded: number, total: number) => void) => Promise<boolean>;
+  /** Set for book file downloads (not covers) to drive per-book progress UI. */
+  bookId?: string;
+  run: (onProgress?: FileTaskProgress) => Promise<boolean>;
 };
 
 function isPositiveFiniteNumber(value: unknown): value is number {
@@ -356,6 +372,7 @@ async function runFileTasks(
   const operationLabel = operation === "upload" ? "Uploading" : "Downloading";
   const taskLoadedBytes = new Map<number, number>();
   const taskTotalBytes = new Map<number, number>();
+  const taskTrackers = new Map<number, DownloadProgressTracker>();
   for (let i = 0; i < tasks.length; i++) {
     const size = tasks[i].sizeBytes;
     if (isPositiveFiniteNumber(size)) {
@@ -375,26 +392,67 @@ async function runFileTasks(
 
   const tasksWithProgress = tasks.map((task, index) => async () => {
     const fileNumber = index + 1;
-    const emitProgress = (currentBytes?: number, totalBytes?: number) => {
+    const initialTotal = isPositiveFiniteNumber(task.sizeBytes) ? task.sizeBytes : 0;
+    const tracker = new DownloadProgressTracker({
+      offset: 0,
+      total: initialTotal,
+      phase: "downloading",
+      minEmitIntervalMs: 0,
+    });
+    taskTrackers.set(index, tracker);
+    const emitProgress = (
+      currentBytes?: number,
+      totalBytes?: number,
+      stats?: FileTaskProgressStats,
+    ) => {
       if (isPositiveFiniteNumber(totalBytes)) {
         taskTotalBytes.set(index, totalBytes);
       }
+      let bytesPerSecond = stats?.bytesPerSecond;
+      let etaSeconds = stats?.etaSeconds;
       if (currentBytes !== undefined) {
         const knownTotal = taskTotalBytes.get(index);
         const boundedBytes = knownTotal
           ? Math.max(0, Math.min(currentBytes, knownTotal))
           : Math.max(0, currentBytes);
         taskLoadedBytes.set(index, boundedBytes);
+        const tracked = tracker.update(
+          boundedBytes,
+          isPositiveFiniteNumber(totalBytes)
+            ? totalBytes
+            : isPositiveFiniteNumber(knownTotal)
+              ? knownTotal
+              : undefined,
+        );
+        if (bytesPerSecond === undefined && tracked.bytesPerSecond > 0) {
+          bytesPerSecond = tracked.bytesPerSecond;
+        }
+        if (etaSeconds === undefined && tracked.etaSeconds !== undefined) {
+          etaSeconds = tracked.etaSeconds;
+        }
       }
       const totalTransferBytes = getTotalTransferBytes();
+      const currentFileSize =
+        task.bookId !== undefined
+          ? isPositiveFiniteNumber(totalBytes)
+            ? totalBytes
+            : taskTotalBytes.get(index)
+          : undefined;
       onProgress?.({
         phase: "files",
         operation,
         currentFile: task.label,
         completedFiles: completed,
         totalFiles: total,
+        ...(task.bookId !== undefined ? { currentBookId: task.bookId } : {}),
         ...(currentBytes !== undefined ? { currentBytes } : {}),
         ...(totalBytes !== undefined ? { totalBytes } : {}),
+        ...(task.bookId !== undefined && currentBytes !== undefined
+          ? { currentDownloadedBytes: currentBytes }
+          : {}),
+        ...(currentFileSize !== undefined ? { currentFileSize } : {}),
+        ...(bytesPerSecond !== undefined ? { bytesPerSecond } : {}),
+        ...(etaSeconds !== undefined ? { etaSeconds } : {}),
         ...(taskLoadedBytes.size > 0 ? { totalCurrentBytes: getTotalCurrentBytes() } : {}),
         ...(totalTransferBytes !== undefined ? { totalTransferBytes } : {}),
         message: `${operationLabel} file ${fileNumber}/${total}...`,
@@ -404,12 +462,12 @@ async function runFileTasks(
     let lastChunkEmitAt = 0;
 
     emitProgress();
-    const result = await task.run((loaded, taskTotal) => {
+    const result = await task.run((loaded, taskTotal, stats) => {
       if (taskTotal <= 0) return;
       const now = Date.now();
       if (now - lastChunkEmitAt < PROGRESS_EMIT_MIN_INTERVAL_MS) return;
       lastChunkEmitAt = now;
-      emitProgress(loaded, taskTotal);
+      emitProgress(loaded, taskTotal, stats);
     });
     completed++;
     const finalTotal =
@@ -426,7 +484,11 @@ async function runFileTasks(
       currentFile: task.label,
       completedFiles: completed,
       totalFiles: total,
+      ...(task.bookId !== undefined ? { currentBookId: task.bookId } : {}),
       ...(finalTotal !== undefined ? { currentBytes: finalTotal, totalBytes: finalTotal } : {}),
+      ...(task.bookId !== undefined && finalTotal !== undefined
+        ? { currentDownloadedBytes: finalTotal, currentFileSize: finalTotal }
+        : {}),
       ...(taskLoadedBytes.size > 0 ? { totalCurrentBytes: getTotalCurrentBytes() } : {}),
       ...(totalTransferBytes !== undefined ? { totalTransferBytes } : {}),
       message: `${operationLabel} file ${Math.min(completed + 1, total)}/${total}...`,
@@ -615,7 +677,7 @@ export async function syncFiles(
 
       if (remoteExists && (forceDownloadAll || (downloadRemoteBooks && !localExists))) {
         downloadTasks.push({
-          ...buildDownloadFileTask(backend, info, setBookSyncStatus),
+          ...buildDownloadFileTask(backend, info, setBookSyncStatus, migration.fileSize),
           sizeBytes: migration.fileSize,
         });
       } else if (!localExists && remoteExists) {
@@ -1235,27 +1297,63 @@ function buildDownloadFileTask(
   backend: ISyncBackend,
   info: BookInfo,
   setBookSyncStatus: (id: string, status: "local" | "remote") => Promise<void>,
+  initialSize?: number,
 ): FileTask {
   const bookTitle = info.book.title || "未知书籍";
+  const bookId = info.book.id;
   return {
     label: bookTitle,
+    bookId,
+    sizeBytes: initialSize ?? null,
     run: async (onProgress) => {
       const taskStart = Date.now();
+      let success = false;
+      eventBus.emit("sync:book-download-started", {
+        bookId,
+        ...(isPositiveFiniteNumber(initialSize) ? { totalBytes: initialSize } : {}),
+      });
+      const report: FileTaskProgress = (loaded, total, stats) => {
+        onProgress?.(loaded, total, stats);
+        if (total <= 0) return;
+        eventBus.emit("sync:book-download-progress", {
+          bookId,
+          progress: {
+            downloaded: loaded,
+            total,
+            ...(stats?.bytesPerSecond !== undefined
+              ? { bytesPerSecond: stats.bytesPerSecond }
+              : {}),
+            ...(stats?.etaSeconds !== undefined ? { etaSeconds: stats.etaSeconds } : {}),
+            phase: stats?.phase ?? "downloading",
+          },
+        });
+      };
       try {
         console.log(`[Sync] 📥 Downloading book: ${bookTitle} ← ${info.remoteFilePath}`);
         const bytes = await downloadRemoteFileToPath(
           backend,
           info.remoteFilePath,
           info.localFilePath,
-          onProgress,
+          (loaded, total) => report(loaded, total),
+          {
+            onDetailedProgress: (stats) =>
+              report(stats.downloaded, stats.total, {
+                bytesPerSecond: stats.bytesPerSecond,
+                ...(stats.etaSeconds !== undefined ? { etaSeconds: stats.etaSeconds } : {}),
+                phase: stats.phase,
+              }),
+          },
         );
-        await setBookSyncStatus(info.book.id, "local");
+        await setBookSyncStatus(bookId, "local");
+        success = true;
         const size = bytes === null ? "" : ` (${(bytes / 1024 / 1024).toFixed(2)} MB)`;
         console.log(`[Sync] ✓ Downloaded "${bookTitle}"${size} in ${Date.now() - taskStart}ms`);
         return true;
       } catch (e) {
         console.log(`[Sync] ✗ Failed to download "${bookTitle}": ${e}`);
         return false;
+      } finally {
+        eventBus.emit("sync:book-download-ended", { bookId, success });
       }
     },
   };

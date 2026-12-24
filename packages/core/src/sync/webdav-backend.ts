@@ -71,7 +71,17 @@ export class WebDavBackend implements ISyncBackend {
   async testConnection(): Promise<boolean> {
     await this.client.testConnection();
     await this.ensureDirectories();
+    // Also probe the real sync root. Some reverse proxies redirect "/" to a
+    // static site (e.g. "/" -> "/books/") and return 207 there, while data
+    // paths under a wrong base URL (missing "/books") return 404/405. Without
+    // this probe the UI reports a false "connected" result.
+    await this.client.ping(this.resolvePath("/readany/sync"));
     return true;
+  }
+
+  /** Create one remote directory (used by per-book sync's directory skeleton). */
+  async ensureDirectory(path: string): Promise<void> {
+    await this.client.ensureDirectory(this.resolvePath(path));
   }
 
   async ensureDirectories(): Promise<void> {
@@ -106,7 +116,7 @@ export class WebDavBackend implements ISyncBackend {
       await write(resolved);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      if (!/\b(403|404|409)\b/.test(message)) throw e;
+      if (!/\b(403|404|405|409)\b/.test(message)) throw e;
       const parent = resolved.substring(0, resolved.lastIndexOf("/"));
       if (!parent || parent === "/") throw e;
       await this.client.ensureDirectory(parent);

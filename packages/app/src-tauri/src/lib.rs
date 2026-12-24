@@ -114,6 +114,7 @@ pub fn run() {
             transfer::webdav_download_file,
             transfer::webdav_interrupt_download,
             sync::commands::sync_integrity_check,
+            sync::commands::sync_file_size,
             sync::commands::sync_hash_file,
             sync::commands::get_local_ip,
             sync::lan_server::start_lan_server,

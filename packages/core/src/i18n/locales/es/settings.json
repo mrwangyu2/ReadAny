@@ -281,7 +281,7 @@
     "syncWebdavAuthFailed": "Autenticación de WebDAV fallida. Verifica el nombre de usuario y la contraseña de app.",
     "syncWebdavForbidden": "Acceso WebDAV denegado. Verifica los permisos de la cuenta para esta ruta.",
     "syncWebdavNotFound": "La dirección o ruta de WebDAV no se encontró. Verifica la URL del servidor y la ruta raíz.",
-    "syncWebdavMethodNotAllowed": "El servidor no respondió correctamente a una solicitud WebDAV. Asegúrate de que WebDAV esté habilitado.",
+    "syncWebdavMethodNotAllowed": "El servidor rechazó la solicitud WebDAV para esta ruta (405). Comprueba que WebDAV esté activado y que la URL del servidor incluya la subruta correcta (p. ej. /books).",
     "syncWebdavTimeout": "La conexión WebDAV expiró después de {{seconds}} segundos. Verifica la URL del servidor, el puerto y la red.",
     "syncWebdavNetworkError": "No se pudo alcanzar el servidor WebDAV. Verifica la red, URL, puerto o configuración de certificado.",
     "syncWebdavDesktopScopeError": "Esta versión de escritorio aún no ha permitido esa dirección WebDAV. Actualiza a la última versión, reinicia la app e intenta de nuevo.",
@@ -600,6 +600,8 @@
           "fail": "ReadAny Skill no está instalada en {{path}}."
         }
       }
-    }
+    },
+    "syncDownloadingFile": "Descargando: {{file}}",
+    "syncRemainingTime": "Quedan ~{{eta}}"
   }
 }

@@ -286,7 +286,7 @@
     "syncWebdavAuthFailed": "WebDAV 認證失敗，請檢查使用者名稱和應用程式密碼是否正確。",
     "syncWebdavForbidden": "WebDAV 存取被拒絕，請檢查目前帳號是否有該路徑的權限。",
     "syncWebdavNotFound": "WebDAV 位址或路徑不存在，請檢查伺服器位址和根路徑。",
-    "syncWebdavMethodNotAllowed": "伺服器沒有正確回應 WebDAV 請求，請確認已經開啟 WebDAV 服務。",
+    "syncWebdavMethodNotAllowed": "伺服器不支援目前路徑的 WebDAV 請求（405）。請確認已開啟 WebDAV 服務，且伺服器位址包含正確的子路徑（如 /books）。",
     "syncWebdavTimeout": "WebDAV 連接逾時（{{seconds}} 秒），請檢查伺服器位址、連接埠和網路。",
     "syncWebdavNetworkError": "無法連接到 WebDAV 伺服器，請檢查網路、位址、連接埠或憑證設定。",
     "syncWebdavDesktopScopeError": "桌面端目前沒有放行這個 WebDAV 位址，請更新到最新版本後重試，或重新啟動應用程式。",
@@ -602,6 +602,8 @@
           "fail": "ReadAny Skill 未安裝：{{path}}。"
         }
       }
-    }
+    },
+    "syncDownloadingFile": "正在下載：{{file}}",
+    "syncRemainingTime": "剩餘約 {{eta}}"
   }
 }

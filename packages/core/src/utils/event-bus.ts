@@ -1,6 +1,7 @@
 /**
  * EventBus — type-safe event emitter for cross-module communication
  */
+import type { DownloadProgress } from "../sync/download-progress";
 
 type EventMap = {
   "book:opened": { bookId: string };
@@ -20,6 +21,9 @@ type EventMap = {
   "sync:started": Record<string, never>;
   "sync:completed": { timestamp: number };
   "sync:error": { error: Error };
+  "sync:book-download-started": { bookId: string; totalBytes?: number };
+  "sync:book-download-progress": { bookId: string; progress: DownloadProgress };
+  "sync:book-download-ended": { bookId: string; success: boolean };
   "vectorize:started": { bookId: string };
   "vectorize:progress": { bookId: string; progress: number; status: string };
   "vectorize:completed": { bookId: string; chunksCount: number };

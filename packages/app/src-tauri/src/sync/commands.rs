@@ -55,6 +55,16 @@ pub async fn sync_integrity_check(db_path: String) -> Result<bool, String> {
     .map_err(|e| format!("Task join error: {}", e))?
 }
 
+/// Return the size in bytes of a local file.
+/// Used by the sync adapter so resumable upload can decide whether a book is
+/// large enough for chunked upload even when plugin-fs `stat` is not granted.
+#[tauri::command]
+pub fn sync_file_size(path: String) -> Result<u64, String> {
+    std::fs::metadata(&path)
+        .map(|metadata| metadata.len())
+        .map_err(|e| format!("Failed to stat file {}: {}", path, e))
+}
+
 /// Compute SHA-256 hash of a file, returns hex string.
 #[tauri::command]
 pub async fn sync_hash_file(path: String) -> Result<String, String> {

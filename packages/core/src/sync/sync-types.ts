@@ -51,6 +51,16 @@ export interface SyncProgress {
   totalCurrentBytes?: number;
   /** Total bytes for the whole current file batch, when every task size is known. */
   totalTransferBytes?: number;
+  /** Book being transferred (for per-book download progress UI). */
+  currentBookId?: string;
+  /** Bytes downloaded for the current book file. */
+  currentDownloadedBytes?: number;
+  /** Total size of the current book file, when known. */
+  currentFileSize?: number;
+  /** Smoothed transfer speed for the current file, when available. */
+  bytesPerSecond?: number;
+  /** Estimated seconds remaining for the current file, when available. */
+  etaSeconds?: number;
   message: string;
 }
 

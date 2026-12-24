@@ -533,12 +533,13 @@ export class WebDavClient {
       body: data,
       contentType,
     });
-    if (!resp.ok && (resp.status === 404 || resp.status === 409)) {
+    if (!resp.ok && (resp.status === 404 || resp.status === 405 || resp.status === 409)) {
       // PUT never creates parent collections. First upload into a directory
-      // that doesn't exist yet (e.g. /readany/sync on a fresh WebDAV account)
-      // fails with 404 on many servers and 409 on the rest — force-create the
-      // parent chain and retry once so every upload path (put/putJSON/…)
-      // self-heals instead of bubbling a 404 to the UI.
+      // that doesn't exist yet (e.g. /readany/sync/profile on a fresh WebDAV
+      // account) fails with 404/409 on most servers, and some Apache/WebDAV
+      // gateways answer 405 when the parent collection is missing. Force-
+      // create the parent chain and retry once so every upload path
+      // (put/putJSON/…) self-heals instead of bubbling the error to the UI.
       const parent = getParentCollectionPath(path)?.parent;
       if (parent && parent !== "/") {
         console.warn(

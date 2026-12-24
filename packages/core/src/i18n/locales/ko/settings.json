@@ -283,7 +283,7 @@
     "syncWebdavAuthFailed": "WebDAV 인증 실패. 사용자 이름과 앱 비밀번호를 확인해주세요.",
     "syncWebdavForbidden": "WebDAV 접근이 거부되었어요. 이 경로에 대한 계정 권한을 확인해주세요.",
     "syncWebdavNotFound": "WebDAV 주소 또는 경로를 찾을 수 없어요. 서버 URL과 루트 경로를 확인해주세요.",
-    "syncWebdavMethodNotAllowed": "서버가 WebDAV 요청에 올바르게 응답하지 않았어요. WebDAV가 활성화되어 있는지 확인해주세요.",
+    "syncWebdavMethodNotAllowed": "서버가 이 경로의 WebDAV 요청(405)을 거부했습니다. WebDAV가 활성화되어 있고 서버 URL에 올바른 하위 경로(예: /books)가 포함되어 있는지 확인하세요.",
     "syncWebdavTimeout": "WebDAV 연결이 {{seconds}}초 후 시간 초과되었어요. 서버 URL, 포트, 네트워크를 확인해주세요.",
     "syncWebdavNetworkError": "WebDAV 서버에 접근할 수 없어요. 네트워크, URL, 포트 또는 인증서 설정을 확인해주세요.",
     "syncWebdavDesktopScopeError": "이 데스크톱 빌드에서 해당 WebDAV 주소가 아직 허용되지 않았어요. 최신 빌드로 업데이트하고 앱을 다시 시작한 후 시도해주세요.",
@@ -602,6 +602,8 @@
           "fail": "ReadAny 스킬이 {{path}}에 설치되어 있지 않아요."
         }
       }
-    }
+    },
+    "syncDownloadingFile": "다운로드 중: {{file}}",
+    "syncRemainingTime": "남은 시간 약 {{eta}}"
   }
 }

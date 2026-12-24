@@ -19,7 +19,12 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { useAppStore } from "@/stores/app-store";
 import { useLibraryStore } from "@/stores/library-store";
 import { useSyncStore } from "@/stores/sync-store";
-import { cn } from "@readany/core/utils";
+import {
+  cn,
+  formatBytes as formatTransferBytes,
+  formatEta,
+  formatSpeed,
+} from "@readany/core/utils";
 import {
   createImportDuplicateIndex,
   DEFAULT_WEBDAV_IMPORT_REMOTE_ROOT,
@@ -36,7 +41,7 @@ import {
   type WebDavImportSourceKind,
 } from "@readany/core";
 import { SYNC_SECRET_KEYS } from "@readany/core/sync/sync-backend";
-import { mkdir, remove, writeFile } from "@tauri-apps/plugin-fs";
+import { mkdir, remove } from "@tauri-apps/plugin-fs";
 import { open } from "@tauri-apps/plugin-dialog";
 import { join, tempDir } from "@tauri-apps/api/path";
 import {
@@ -64,7 +69,16 @@ import { toast } from "sonner";
 type ImportState =
   | { phase: "idle" }
   | { phase: "loading" }
-  | { phase: "downloading"; current: number; total: number; currentName: string }
+  | {
+      phase: "downloading";
+      current: number;
+      total: number;
+      currentName: string;
+      downloaded?: number;
+      totalBytes?: number;
+      bytesPerSecond?: number;
+      etaSeconds?: number;
+    }
   | { phase: "importing"; total: number };
 
 interface DesktopImportActionsProps {
@@ -431,22 +445,40 @@ function DesktopWebDavImportBrowserDialog({
 
       for (let index = 0; index < items.length; index += 1) {
         const entry = items[index];
-        setImportState({
-          phase: "downloading",
-          current: index + 1,
-          total: items.length,
-          currentName: entry.name,
-        });
-
-        const bytes = await service.downloadFile(entry.relativePath);
+        const fallbackTotal = entry.size > 0 ? entry.size : 0;
         // Keep the original filename inside a unique temp directory: importBooks
         // derives the book title from the basename, so prefixing the file itself
         // with "readany-webdav-..." leaked that prefix into library titles.
         const itemDir = await join(workspace, `readany-webdav-${Date.now()}-${index}`);
         await mkdir(itemDir, { recursive: true });
         const tempPath = await join(itemDir, sanitizeFilename(entry.name));
-        await writeFile(tempPath, bytes);
         tempPaths.push(tempPath);
+
+        setImportState({
+          phase: "downloading",
+          current: index + 1,
+          total: items.length,
+          currentName: entry.name,
+          downloaded: 0,
+          totalBytes: fallbackTotal,
+          bytesPerSecond: 0,
+        });
+
+        // Stream directly to disk with the shared resumable download engine
+        // (same engine as Android's WebDAV import). Avoids buffering large books
+        // in memory and shows downloaded/total, speed, ETA and percentage.
+        await service.downloadFileResumable(entry.relativePath, tempPath, (stats) => {
+          setImportState({
+            phase: "downloading",
+            current: index + 1,
+            total: items.length,
+            currentName: entry.name,
+            downloaded: stats.downloaded,
+            totalBytes: stats.total > 0 ? stats.total : fallbackTotal,
+            bytesPerSecond: stats.bytesPerSecond,
+            ...(stats.etaSeconds !== undefined ? { etaSeconds: stats.etaSeconds } : {}),
+          });
+        });
       }
 
       return tempPaths;
@@ -518,6 +550,20 @@ function DesktopWebDavImportBrowserDialog({
       : importState.phase === "importing"
         ? t("library.webdavImportImportingProgress", { total: importState.total })
         : null;
+  const downloadingState = importState.phase === "downloading" ? importState : null;
+  const downloadingPct =
+    downloadingState?.totalBytes && downloadingState.totalBytes > 0
+      ? Math.min(
+          100,
+          Math.round(((downloadingState.downloaded ?? 0) / downloadingState.totalBytes) * 100),
+        )
+      : null;
+  const downloadingEtaText = downloadingState?.etaSeconds
+    ? t("home.downloadEta", {
+        defaultValue: "剩余约 {{eta}}",
+        eta: formatEta(downloadingState.etaSeconds),
+      })
+    : "";
 
   return (
     <Dialog open={!!source} onOpenChange={(next) => !next && onClose()}>
@@ -701,13 +747,49 @@ function DesktopWebDavImportBrowserDialog({
 
         <div className="border-t px-6 py-4">
           <div className="flex items-center justify-between gap-4">
-            <div className="min-h-5 text-sm text-muted-foreground">
-              {footerLabel ??
-                (selectedEntries.length > 0
-                  ? t("library.webdavImportSelectionHint", "可以继续多选，或直接导入所选")
-                  : t("library.webdavImportReady", "挑几本书带进当前书架"))}
+            <div className="min-w-0 flex-1 text-sm text-muted-foreground">
+              {downloadingState ? (
+                <>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="truncate font-medium text-foreground">
+                      {footerLabel}
+                    </span>
+                    {downloadingPct !== null && (
+                      <span className="shrink-0 tabular-nums">{downloadingPct}%</span>
+                    )}
+                  </div>
+                  <div className="mt-1 truncate text-xs">{downloadingState.currentName}</div>
+                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full rounded-full bg-primary transition-all duration-300"
+                      style={{ width: `${downloadingPct ?? 0}%` }}
+                    />
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
+                    <span>
+                      {t("library.webdavImportDownloadedOf", {
+                        defaultValue: "已下载 {{downloaded}} / {{total}}",
+                        downloaded: formatTransferBytes(downloadingState.downloaded ?? 0),
+                        total:
+                          downloadingState.totalBytes && downloadingState.totalBytes > 0
+                            ? formatTransferBytes(downloadingState.totalBytes)
+                            : "—",
+                      })}
+                    </span>
+                    <span>{formatSpeed(downloadingState.bytesPerSecond ?? 0)}</span>
+                    {downloadingEtaText.length > 0 && <span>{downloadingEtaText}</span>}
+                  </div>
+                </>
+              ) : (
+                <div className="min-h-5">
+                  {footerLabel ??
+                    (selectedEntries.length > 0
+                      ? t("library.webdavImportSelectionHint", "可以继续多选，或直接导入所选")
+                      : t("library.webdavImportReady", "挑几本书带进当前书架"))}
+                </div>
+              )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               <Button
                 type="button"
                 variant="outline"

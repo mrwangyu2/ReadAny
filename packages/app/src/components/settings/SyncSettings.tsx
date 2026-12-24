@@ -2,6 +2,7 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { Switch } from "@/components/ui/switch";
 import { useSyncStore } from "@/stores/sync-store";
 import { getPlatformService } from "@readany/core/services";
+import { formatEta, formatSpeed } from "@readany/core/utils";
 import { Cloud, Database, Download, Info, Upload, Wifi } from "lucide-react";
 /**
  * SyncSettings — Multi-backend sync configuration and status panel.
@@ -397,6 +398,40 @@ export function SyncSettings() {
       : 0;
   };
 
+  const downloadDetailLabel = () => {
+    if (
+      !progress ||
+      progress.phase !== "files" ||
+      progress.operation !== "download" ||
+      !progress.currentFile
+    ) {
+      return null;
+    }
+    const downloaded = progress.currentDownloadedBytes ?? progress.currentBytes;
+    const total = progress.currentFileSize ?? progress.totalBytes;
+    const parts: string[] = [
+      t("settings.syncDownloadingFile", {
+        file: progress.currentFile,
+        defaultValue: "正在下载：{{file}}",
+      }),
+    ];
+    if (downloaded !== undefined && total && total > 0) {
+      parts.push(`${formatSyncBytes(downloaded)} / ${formatSyncBytes(total)}`);
+    }
+    if (progress.bytesPerSecond && progress.bytesPerSecond > 0) {
+      parts.push(formatSpeed(progress.bytesPerSecond));
+    }
+    if (progress.etaSeconds && progress.etaSeconds > 0) {
+      parts.push(
+        t("settings.syncRemainingTime", {
+          eta: formatEta(progress.etaSeconds),
+          defaultValue: "剩余约 {{eta}}",
+        }),
+      );
+    }
+    return parts.join(" · ");
+  };
+
   const progressLabel = () => {
     if (!progress) return null;
     const byteProgress =
@@ -777,6 +812,11 @@ export function SyncSettings() {
                   )}
                 </div>
                 <p className="mt-1 text-xs text-muted-foreground">{progressLabel()}</p>
+                {downloadDetailLabel() && (
+                  <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+                    {downloadDetailLabel()}
+                  </p>
+                )}
               </div>
             )}
           </div>
